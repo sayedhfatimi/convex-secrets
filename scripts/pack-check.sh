@@ -12,6 +12,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+repo="$(pwd)"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -64,4 +65,46 @@ node --input-type=module -e "
   const m = await import('$name/envelope');
   if (Object.keys(m).length === 0) throw new Error('$name/envelope exports nothing');
   console.log('ok $name/envelope without convex:', Object.keys(m).join(', '));
+  // Value 1 of docs/format.md's vectors opens through the packed code.
+  const dek = Uint8Array.from({ length: 32 }, (_, i) => i);
+  const ref = { tenant: 't1', group: 'user:abc', name: 'bybit-key' };
+  const sealed = 'AcDBwsPExcbHyMnKy2MnVRUSG+J+8LaP0VeMijc4B4ZNRcJszkuzJ2+RtcXwWXJWXX5vqg2eKBCV';
+  const plain = await m.openValue(dek, ref, sealed);
+  if (plain !== 'correct horse battery staple') throw new Error('vector did not open');
+  const group = { ...ref, formatVersion: 1, dekVersion: 1, secrets: [{ name: ref.name, ciphertext: sealed, updatedAt: 0 }] };
+  const released = { dek: Buffer.from(dek).toString('base64'), dekVersion: 1, formatVersion: 1 };
+  const opened = await m.openSealed(released, group);
+  if (opened[ref.name] !== plain) throw new Error('openSealed did not open the vector');
+  console.log('ok $name/envelope opens the format vector');
 "
+
+# Its declarations type-check where `convex` is absent, with skipLibCheck off,
+# so a worker's own strict build is not broken by an import of convex types.
+cat >check.ts <<'TS'
+import {
+  FORMAT_VERSION,
+  openSealed,
+  type ReleasedKey,
+  type SealedGroup,
+} from "@sayedhfatimi/convex-secrets/envelope";
+export const open = (k: ReleasedKey, s: SealedGroup): Promise<Record<string, string>> =>
+  openSealed(k, s);
+export const v: 1 = FORMAT_VERSION;
+TS
+cat >tsconfig.json <<'JSON'
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "skipLibCheck": false,
+    "noEmit": true,
+    "types": []
+  },
+  "files": ["check.ts"]
+}
+JSON
+"$repo/node_modules/.bin/tsc" -p tsconfig.json
+echo "ok $name/envelope declarations type-check without convex (skipLibCheck off)"

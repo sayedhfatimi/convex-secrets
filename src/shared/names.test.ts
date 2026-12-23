@@ -1,5 +1,6 @@
 import type { FunctionReference } from "convex/server";
 import { describe, expect, test } from "vitest";
+import type { KeyringDecl, SecretsOptions } from "./convexTypes.js";
 import { SecretsError } from "./errors.js";
 import {
   assertGroupName,
@@ -11,12 +12,7 @@ import {
   parseKeyArn,
   validateOptions,
 } from "./names.js";
-import type {
-  Credentials,
-  CredentialsArgs,
-  KeyringDecl,
-  SecretsOptions,
-} from "./types.js";
+import type { Credentials, CredentialsArgs } from "./types.js";
 
 const ARN =
   "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";

@@ -1,10 +1,10 @@
+import type { SecretsOptions } from "./convexTypes.js";
 import { SecretsError } from "./errors.js";
 import {
   CONTEXT_PREFIX,
   MAX_CONTEXT_CHARS,
   MAX_CONTEXT_ENTRIES,
   MAX_NAME_CHARS,
-  type SecretsOptions,
 } from "./types.js";
 
 /** Name rules for keyrings, tenants, groups and secrets, and the options check. */
