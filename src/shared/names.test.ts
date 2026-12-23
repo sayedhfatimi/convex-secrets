@@ -1,0 +1,289 @@
+import type { FunctionReference } from "convex/server";
+import { describe, expect, test } from "vitest";
+import { SecretsError } from "./errors.js";
+import {
+  assertGroupName,
+  assertKeyringName,
+  assertSecretName,
+  assertTenant,
+  fixedContextProblem,
+  isKeyringName,
+  parseKeyArn,
+  validateOptions,
+} from "./names.js";
+import type {
+  Credentials,
+  CredentialsArgs,
+  KeyringDecl,
+  SecretsOptions,
+} from "./types.js";
+
+const ARN =
+  "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+const MRK =
+  "arn:aws:kms:eu-west-2:444455556666:key/mrk-1234abcd12ab34cd56ef1234567890ab";
+
+const credentialsRef = "secrets:awsCredentials" as unknown as FunctionReference<
+  "query",
+  "internal",
+  CredentialsArgs,
+  Credentials | null
+>;
+
+const kms = (over: Partial<Extract<KeyringDecl, { kek: "aws-kms" }>> = {}) =>
+  ({
+    kek: "aws-kms",
+    keyId: ARN,
+    credentials: { query: credentialsRef },
+    ...over,
+  }) as KeyringDecl;
+
+/** The code a call throws, or "ok". */
+function codeOf(fn: () => unknown): string {
+  try {
+    fn();
+    return "ok";
+  } catch (e) {
+    if (e instanceof SecretsError) return e.code;
+    throw e;
+  }
+}
+
+const options = (keyrings: Record<string, KeyringDecl>, extra = {}) =>
+  ({ keyrings, ...extra }) as SecretsOptions;
+
+describe("names", () => {
+  test("keyring name rule", () => {
+    for (const ok of [
+      "app",
+      "users",
+      "a",
+      "a-1",
+      "k8s-prod",
+      `a${"b".repeat(31)}`,
+    ]) {
+      expect(isKeyringName(ok), ok).toBe(true);
+      expect(codeOf(() => assertKeyringName(ok))).toBe("ok");
+    }
+    for (const bad of [
+      "",
+      "App",
+      "1app",
+      "-app",
+      "app_1",
+      "app.1",
+      "app 1",
+      "äpp",
+      `a${"b".repeat(32)}`,
+    ]) {
+      expect(isKeyringName(bad), bad).toBe(false);
+      expect(
+        codeOf(() => assertKeyringName(bad)),
+        bad,
+      ).toBe("invalid_argument");
+    }
+    expect(
+      codeOf(() => validateOptions(options({ App: { kek: "env" } }))),
+    ).toBe("invalid_argument");
+    expect(
+      codeOf(() => validateOptions(options({ app: { kek: "env" } }))),
+    ).toBe("ok");
+  });
+
+  test("tenant/group/name length and control chars", () => {
+    const asserts = [assertTenant, assertGroupName, assertSecretName];
+    for (const assert of asserts) {
+      for (const ok of [
+        "a",
+        "user:abc",
+        "bybit-key",
+        "Ünïcødé 名前",
+        "x".repeat(128),
+        "😀".repeat(128),
+      ]) {
+        expect(
+          codeOf(() => assert(ok)),
+          ok,
+        ).toBe("ok");
+      }
+      for (const bad of [
+        "",
+        "x".repeat(129),
+        "😀".repeat(129),
+        "tab\there",
+        "new\nline",
+        "nul\u0000",
+        "del\u007f",
+        "c1\u0085",
+        "line\u2028sep",
+        "lone\ud800surrogate",
+      ]) {
+        expect(
+          codeOf(() => assert(bad)),
+          JSON.stringify(bad),
+        ).toBe("invalid_argument");
+      }
+    }
+  });
+
+  test("errors for bad names never echo the name", () => {
+    try {
+      assertGroupName("secret\u0000value");
+      expect.unreachable();
+    } catch (e) {
+      expect(e).toBeInstanceOf(SecretsError);
+      expect((e as SecretsError).message).not.toContain("secret");
+    }
+  });
+
+  test("fixed context refuses cs:, $ and _ prefixes and non-ASCII keys", () => {
+    expect(
+      fixedContextProblem({ instance: "pub_123", "app id": "x" }),
+    ).toBeNull();
+    expect(fixedContextProblem({})).toBeNull();
+    for (const key of [
+      "cs:keyring",
+      "$id",
+      "_id",
+      "ïnstance",
+      "tab\tkey",
+      "del\u007f",
+      "",
+    ]) {
+      expect(
+        fixedContextProblem({ [key]: "v" }),
+        JSON.stringify(key),
+      ).not.toBeNull();
+      expect(
+        codeOf(() =>
+          validateOptions(options({ users: kms({ context: { [key]: "v" } }) })),
+        ),
+        JSON.stringify(key),
+      ).toBe("invalid_argument");
+    }
+    // at most 8 entries, each key and value at most 128 chars
+    const eight = Object.fromEntries(
+      Array.from({ length: 8 }, (_, i) => [`k${i}`, "v"]),
+    );
+    expect(fixedContextProblem(eight)).toBeNull();
+    expect(fixedContextProblem({ ...eight, k8: "v" })).not.toBeNull();
+    expect(
+      fixedContextProblem({ ["k".repeat(128)]: "v".repeat(128) }),
+    ).toBeNull();
+    expect(fixedContextProblem({ ["k".repeat(129)]: "v" })).not.toBeNull();
+    expect(fixedContextProblem({ k: "v".repeat(129) })).not.toBeNull();
+    expect(
+      codeOf(() =>
+        validateOptions(
+          options({ users: kms({ context: { instance: "pub_123" } }) }),
+        ),
+      ),
+    ).toBe("ok");
+  });
+
+  test("keyId refuses alias arn, bare id and non-aws partitions", () => {
+    for (const bad of [
+      "arn:aws:kms:us-east-1:111122223333:alias/my-key",
+      "alias/my-key",
+      "1234abcd-12ab-34cd-56ef-1234567890ab",
+      "mrk-1234abcd12ab34cd56ef1234567890ab",
+      "arn:aws-us-gov:kms:us-gov-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "arn:aws-cn:kms:cn-north-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "arn:aws:kms:us-east-1:11112222333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "arn:aws:kms::111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "arn:aws:s3:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      `${ARN} `,
+      "",
+    ]) {
+      expect(
+        codeOf(() => parseKeyArn(bad)),
+        bad,
+      ).toBe("invalid_argument");
+      expect(
+        codeOf(() => validateOptions(options({ users: kms({ keyId: bad }) }))),
+        bad,
+      ).toBe("invalid_argument");
+    }
+  });
+
+  test("keyId parses region and accepts mrk ids", () => {
+    expect(parseKeyArn(ARN)).toEqual({
+      region: "us-east-1",
+      account: "111122223333",
+      keyId: "1234abcd-12ab-34cd-56ef-1234567890ab",
+    });
+    expect(parseKeyArn(MRK)).toEqual({
+      region: "eu-west-2",
+      account: "444455556666",
+      keyId: "mrk-1234abcd12ab34cd56ef1234567890ab",
+    });
+    expect(parseKeyArn(ARN.replace("us-east-1", "ap-southeast-2")).region).toBe(
+      "ap-southeast-2",
+    );
+    expect(
+      codeOf(() => validateOptions(options({ users: kms({ keyId: MRK }) }))),
+    ).toBe("ok");
+  });
+});
+
+describe("validateOptions", () => {
+  test("accepts env and kms keyrings together", () => {
+    expect(
+      codeOf(() =>
+        validateOptions(
+          options(
+            {
+              app: { kek: "env" },
+              users: kms({
+                context: { instance: "pub_123" },
+                releasable: true,
+              }),
+            },
+            { testEndpoints: { users: "http://127.0.0.1:4566" } },
+          ),
+        ),
+      ),
+    ).toBe("ok");
+  });
+
+  test("refuses a malformed declaration", () => {
+    const bad: unknown[] = [
+      undefined,
+      {},
+      { keyrings: {} },
+      { keyrings: { app: { kek: "vault" } } },
+      { keyrings: { app: { kek: "env", releasable: "yes" } } },
+      { keyrings: { users: { kek: "aws-kms", keyId: ARN } } },
+      {
+        keyrings: {
+          users: {
+            kek: "aws-kms",
+            keyId: ARN,
+            credentials: { query: credentialsRef, action: credentialsRef },
+          },
+        },
+      },
+      { keyrings: { users: { kek: "aws-kms", keyId: ARN, credentials: {} } } },
+      { keyrings: { users: kms({ context: { instance: 1 } as never }) } },
+    ];
+    for (const o of bad) {
+      expect(
+        codeOf(() => validateOptions(o as SecretsOptions)),
+        JSON.stringify(o),
+      ).toBe("invalid_argument");
+    }
+  });
+
+  test("testEndpoints must name declared keyrings", () => {
+    expect(
+      codeOf(() =>
+        validateOptions(
+          options(
+            { users: kms() },
+            { testEndpoints: { other: "http://127.0.0.1:4566" } },
+          ),
+        ),
+      ),
+    ).toBe("invalid_argument");
+  });
+});
