@@ -1,9 +1,8 @@
-import type { FunctionReference } from "convex/server";
-
 /**
  * The public contract: what the app declares, passes and gets back.
  * Convex validators mirroring these are in `validators.ts`; the name rules
- * are in `names.ts`.
+ * are in `names.ts`. The declarations naming Convex function references are
+ * in `convexTypes.ts`, so nothing here imports `convex`.
  */
 
 export type { ErrorCode, SecretsErrorData } from "./errors.js";
@@ -57,60 +56,13 @@ export type CredentialsArgs = {
   keyArn: string;
 };
 
-/**
- * The app's credentials callback. A function handle carries no kind at
- * runtime, so the app says which it gave: exactly one of `query` or `action`.
- */
-export type CredentialsHandle =
-  | {
-      query: FunctionReference<
-        "query",
-        "internal",
-        CredentialsArgs,
-        Credentials | null
-      >;
-      action?: never;
-    }
-  | {
-      action: FunctionReference<
-        "action",
-        "internal",
-        CredentialsArgs,
-        Credentials | null
-      >;
-      query?: never;
-    };
-
 // ---------------------------------------------------------------------------
 // Declarations
 // ---------------------------------------------------------------------------
 
-/** One keyring as the app declares it. */
-export type KeyringDecl =
-  | { kek: "env"; releasable?: boolean }
-  | {
-      kek: "aws-kms";
-      /**
-       * A key ARN, `arn:aws:kms:<region>:<12 digits>:key/<id or mrk-id>`, in
-       * the `aws` partition. Alias ARNs and bare ids are refused.
-       */
-      keyId: string;
-      credentials: CredentialsHandle;
-      /**
-       * Fixed entries added to every encryption context. Keys are printable
-       * ASCII not starting with `$`, `_` or `cs:` (they are stored as Convex
-       * field names, and `cs:` is the component's own); at most 8 entries,
-       * each key and value at most 128 characters.
-       */
-      context?: Record<string, string>;
-      releasable?: boolean;
-    };
-
-export type SecretsOptions = {
-  keyrings: Record<KeyringName, KeyringDecl>;
-  /** Per KMS keyring, a local endpoint to send KMS calls to instead of AWS (tests only). */
-  testEndpoints?: Record<KeyringName, string>;
-};
+// `CredentialsHandle`, `KeyringDecl` and `SecretsOptions` name Convex
+// function references, so they are in `convexTypes.ts`: this module stays
+// free of `convex` for the `./envelope` entry.
 
 /** A function handle as the component stores it (from `createFunctionHandle`). */
 export type HandleRef = { kind: "query" | "action"; handle: string };

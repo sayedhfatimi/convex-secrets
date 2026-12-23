@@ -5,6 +5,7 @@ import type {
   GenericQueryCtx,
 } from "convex/server";
 import type { ComponentApi } from "../component/_generated/component.js";
+import type { SecretsOptions } from "../shared/convexTypes.js";
 import { validateOptions } from "../shared/names.js";
 import type {
   CheckReport,
@@ -19,10 +20,14 @@ import type {
   ReleasedKey,
   SealedGroup,
   SecretRef,
-  SecretsOptions,
   Tenant,
 } from "../shared/types.js";
 
+export type {
+  CredentialsHandle,
+  KeyringDecl,
+  SecretsOptions,
+} from "../shared/convexTypes.js";
 export {
   SecretsError,
   type SecretsErrorData,
@@ -33,7 +38,6 @@ export type {
   CheckStep,
   Credentials,
   CredentialsArgs,
-  CredentialsHandle,
   ErrorCode,
   EventsPage,
   GetResult,
@@ -41,7 +45,6 @@ export type {
   GroupRef,
   HintSpec,
   JobStatus,
-  KeyringDecl,
   KeyringKind,
   KeyringName,
   ListedSecret,
@@ -52,7 +55,6 @@ export type {
   SecretRef,
   SecretsEvent,
   SecretsEventKind,
-  SecretsOptions,
   Tenant,
   UnavailableGroup,
 } from "../shared/types.js";

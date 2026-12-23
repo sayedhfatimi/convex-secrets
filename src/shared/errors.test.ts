@@ -1,12 +1,11 @@
 import { ConvexError } from "convex/values";
 import { describe, expect, test } from "vitest";
+import { fromConvexError, toConvexError } from "./convexErrors.js";
 import {
   ERROR_CODES,
-  fromConvexError,
   hintTooLong,
   integrityFailed,
   SecretsError,
-  toConvexError,
   valueTooLarge,
 } from "./errors.js";
 import { MAX_HINT_CHARS, MAX_VALUE_BYTES } from "./types.js";
