@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { describe, expect, test } from "vitest";
+import * as entry from "../envelope.js";
 import { SecretsError } from "../shared/errors.js";
 import type { ReleasedKey, SealedGroup, SecretRef } from "../shared/types.js";
 import { fromBase64, toBase64 } from "./bytes.js";
@@ -324,6 +325,44 @@ describe("the envelope entry", () => {
     expect(bare.filter((b) => /imports convex(\/|$)/.test(b))).toEqual([]);
     // Nothing outside this package at all (WebCrypto is a global, not `node:crypto`).
     expect(bare).toEqual([]);
+    // Nor the provider port, whose declarations name `fetch`.
+    expect([...reached].filter((f) => f.startsWith("src/providers/"))).toEqual(
+      [],
+    );
+  });
+
+  test("the entry's errors are its own SecretsError", async () => {
+    expect(Object.keys(entry).sort()).toEqual(
+      [
+        "FORMAT_VERSION",
+        "SecretsError",
+        "openSealed",
+        "openValue",
+        "sealValue",
+      ].sort(),
+    );
+    const dek = await generateDek();
+    const sealed = await entry.sealValue(dek, ref, SECRET);
+    const e = await entry
+      .openValue(dek, { ...ref, name: "other" }, sealed)
+      .catch((err: unknown) => err);
+    expect(e).toBeInstanceOf(entry.SecretsError);
+    expect((e as SecretsError).code).toBe("integrity");
+  });
+
+  test("only the vectors import the fixed-nonce internals", () => {
+    const internal = /\b(?:sealWithNonce|wrapDekWithNonce)\b/;
+    const importsInternal = (text: string) =>
+      [
+        ...text.matchAll(
+          /\b(?:import|export)\s+(?:type\s+)?\{([^}]*)\}\s*from\s*["'][^"']+["']/g,
+        ),
+      ].some((m) => internal.test(m[1] ?? ""));
+    const importers = Object.entries(sources)
+      .filter(([, text]) => importsInternal(text))
+      .map(([file]) => file);
+    // The scan sees the one allowed importer, so an empty list elsewhere means something.
+    expect(importers).toEqual(["src/crypto/vectors.test.ts"]);
   });
 
   test("the specifier scan sees every form", () => {

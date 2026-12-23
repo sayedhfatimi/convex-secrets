@@ -89,6 +89,13 @@ export type KekRef =
   | { kind: "env"; version: number }
   | { kind: "aws-kms"; keyArn: string };
 
+/**
+ * Whose DEK is being wrapped: bound into the associated data or encryption
+ * context. Defined here, not on the provider port, so the crypto core (and
+ * the `./envelope` entry) never reaches `providers/`.
+ */
+export type KekBinding = { tenant?: string; group: string; keyring: string };
+
 // ---------------------------------------------------------------------------
 // Calls and results
 // ---------------------------------------------------------------------------

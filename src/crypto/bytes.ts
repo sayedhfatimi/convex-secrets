@@ -2,7 +2,11 @@
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const B64_INDEX = new Map([...B64].map((c, i) => [c, i]));
-/** Canonical standard base64: padded, no whitespace, no URL-safe letters. */
+/**
+ * Standard base64's shape: padded, no whitespace, no URL-safe letters. The
+ * unused bits before padding are not checked, so a few spellings decode to
+ * the same bytes; harmless, as every decoded blob is authenticated by GCM.
+ */
 const B64_SHAPE =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 

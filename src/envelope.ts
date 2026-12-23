@@ -11,5 +11,5 @@ export {
   openValue,
   sealValue,
 } from "./crypto/envelope.js";
-export type { ErrorCode } from "./shared/errors.js";
+export { type ErrorCode, SecretsError } from "./shared/errors.js";
 export type { ReleasedKey, SealedGroup, SecretRef } from "./shared/types.js";

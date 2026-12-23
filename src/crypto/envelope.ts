@@ -1,10 +1,14 @@
-import type { KekBinding } from "../providers/types.js";
 import {
   integrityFailed,
   SecretsError,
   wrappedDekIntegrityFailed,
 } from "../shared/errors.js";
-import type { ReleasedKey, SealedGroup, SecretRef } from "../shared/types.js";
+import type {
+  KekBinding,
+  ReleasedKey,
+  SealedGroup,
+  SecretRef,
+} from "../shared/types.js";
 import { dekAd, valueAd } from "./ad.js";
 import { fromBase64, fromUtf8, toBase64, utf8 } from "./bytes.js";
 
@@ -114,7 +118,11 @@ async function open(
 // Values
 // ---------------------------------------------------------------------------
 
-/** `plaintext` sealed under `dek` for `ref`, with a given nonce (golden vectors only). */
+/**
+ * `plaintext` sealed under `dek` for `ref`, with a given nonce. Golden
+ * vectors only: a reused nonce breaks GCM.
+ * @internal
+ */
 export async function sealWithNonce(
   dek: Uint8Array,
   ref: SecretRef,
@@ -176,7 +184,11 @@ export async function generateDek(): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await subtle().exportKey("raw", key));
 }
 
-/** `dek` wrapped under env KEK `kek` (version `version`) for `b`, with a given nonce (golden vectors only). */
+/**
+ * `dek` wrapped under env KEK `kek` (version `version`) for `b`, with a
+ * given nonce. Golden vectors only: a reused nonce breaks GCM.
+ * @internal
+ */
 export async function wrapDekWithNonce(
   kek: Uint8Array,
   b: KekBinding,

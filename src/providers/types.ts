@@ -1,19 +1,19 @@
 import type {
   CheckReport,
   Credentials,
+  KekBinding,
   KekRef,
   KeyringConfig,
   Purpose,
 } from "../shared/types.js";
+
+export type { KekBinding };
 
 /**
  * The KEK-provider port: everything that holds a key-encryption key (the
  * env provider, AWS KMS, the fake KMS) sits behind this. The component asks
  * the provider, never tests a keyring kind itself.
  */
-
-/** Whose DEK is being wrapped: bound into the associated data or encryption context. */
-export type KekBinding = { tenant?: string; group: string; keyring: string };
 
 /** A wrapped DEK and what wrapped it (`kek`: an env KEK version or the KMS key ARN). */
 export type WrappedDek = { wrappedDek: string; kek: KekRef };
