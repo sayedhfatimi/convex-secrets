@@ -1,0 +1,93 @@
+{
+  "name": "@sayedhfatimi/convex-secrets",
+  "description": "A Convex component that stores encrypted secrets with envelope encryption, using an environment key or AWS KMS.",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "author": "sayedhfatimi",
+  "homepage": "https://convex-secrets.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sayedhfatimi/convex-secrets.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sayedhfatimi/convex-secrets/issues"
+  },
+  "keywords": [
+    "convex",
+    "component",
+    "secrets",
+    "encryption",
+    "envelope-encryption",
+    "aes-256-gcm",
+    "aws",
+    "kms"
+  ],
+  "type": "module",
+  "scripts": {
+    "build": "tsc --project ./tsconfig.build.json",
+    "build:codegen": "bunx convex codegen --component-dir ./src/component && tsc -p tsconfig.build.json",
+    "build:clean": "rm -rf dist *.tsbuildinfo && bun run build:codegen",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p example/convex",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "test": "vitest run --typecheck",
+    "test:watch": "vitest --typecheck --clearScreen false",
+    "check": "biome check . && tsc --noEmit && tsc --noEmit -p example/convex && vitest run --typecheck"
+  },
+  "files": [
+    "dist",
+    "src",
+    "CHANGELOG.md",
+    "docs",
+    "!docs/brand",
+    "!dist/**/*.test.*",
+    "!dist/**/*.test-d.*",
+    "!src/**/*.test.ts",
+    "!src/**/*.test-d.ts"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client/index.js"
+    },
+    "./envelope": {
+      "types": "./dist/envelope.d.ts",
+      "default": "./dist/envelope.js"
+    },
+    "./test": "./src/test.ts",
+    "./_generated/component.js": {
+      "types": "./dist/component/_generated/component.d.ts"
+    },
+    "./convex.config": {
+      "types": "./dist/component/convex.config.d.ts",
+      "default": "./dist/component/convex.config.js"
+    },
+    "./convex.config.js": {
+      "types": "./dist/component/convex.config.d.ts",
+      "default": "./dist/component/convex.config.js"
+    }
+  },
+  "types": "./dist/client/index.d.ts",
+  "module": "./dist/client/index.js",
+  "peerDependencies": {
+    "convex": "^1.51.1"
+  },
+  "dependencies": {
+    "aws4fetch": "1.0.20"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@edge-runtime/vm": "5.0.0",
+    "@types/node": "24.13.3",
+    "convex": "1.51.1",
+    "convex-test": "0.0.75",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  }
+}
