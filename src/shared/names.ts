@@ -38,9 +38,12 @@ export function assertKeyringName(name: unknown): asserts name is string {
 // Tenants, groups and secret names
 // ---------------------------------------------------------------------------
 
-// Control characters (C0, DEL, C1), lone surrogates, and line and paragraph
-// separators. Everything else printable, in any script, is allowed.
-const NOT_PRINTABLE = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u;
+// Control characters (C0, DEL, C1), lone surrogates, line and paragraph
+// separators, and the bidi controls (U+200E/F, U+202A–E, U+2066–9), which
+// can make a name display as another. Everything else printable, in any
+// script, is allowed.
+const NOT_PRINTABLE =
+  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 
 /** Why `value` is not a valid tenant, group or secret name, or null. Never echoes it. */
 export function identifierProblem(what: string, value: unknown): string | null {
@@ -127,19 +130,21 @@ export function fixedContextProblem(context: unknown): string | null {
   if (entries.length > MAX_CONTEXT_ENTRIES) {
     return `context has ${entries.length} entries; the limit is ${MAX_CONTEXT_ENTRIES}`;
   }
-  for (const [key, value] of entries) {
+  // Entries are named by position (1-based), never by key or value.
+  for (const [i, [key, value]] of entries.entries()) {
+    const entry = `context entry ${i + 1}`;
     if (!PRINTABLE_ASCII.test(key) || key.length > MAX_CONTEXT_CHARS) {
-      return `a context key must be 1–${MAX_CONTEXT_CHARS} printable ASCII characters`;
+      return `${entry}: its key must be 1–${MAX_CONTEXT_CHARS} printable ASCII characters`;
     }
     if (
       key.startsWith("$") ||
       key.startsWith("_") ||
       key.startsWith(CONTEXT_PREFIX)
     ) {
-      return `a context key may not start with "$", "_" or "${CONTEXT_PREFIX}" (the component's own)`;
+      return `${entry}: its key may not start with "$", "_" or "${CONTEXT_PREFIX}" (the component's own)`;
     }
     if (typeof value !== "string" || [...value].length > MAX_CONTEXT_CHARS) {
-      return `context "${key}" must be a string of at most ${MAX_CONTEXT_CHARS} characters`;
+      return `${entry}: its value must be a string of at most ${MAX_CONTEXT_CHARS} characters`;
     }
   }
   return null;

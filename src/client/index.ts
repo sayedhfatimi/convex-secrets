@@ -96,13 +96,13 @@ export class Secrets {
 
   /**
    * Creates a group under `keyring` (a new DEK, generated here, so an action).
-   * Idempotent: a group already under the same keyring is kept; under
-   * another keyring is `invalid_argument`.
+   * Idempotent: a group already under the same keyring is returned with
+   * `created: false`; under another keyring is `invalid_argument`.
    */
   createGroup(
     _ctx: RunActionCtx,
     _args: GroupRef & { keyring: KeyringName },
-  ): Promise<void> {
+  ): Promise<{ created: boolean; dekVersion: number }> {
     return notImplemented();
   }
 
