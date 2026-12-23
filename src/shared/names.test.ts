@@ -117,6 +117,12 @@ describe("names", () => {
         "c1\u0085",
         "line\u2028sep",
         "lone\ud800surrogate",
+        "bidi\u202eoverride",
+        "rlm\u200f",
+        "lrm\u200e",
+        "embed\u202a",
+        "isolate\u2066",
+        "pop\u2069",
       ]) {
         expect(
           codeOf(() => assert(bad)),
@@ -179,6 +185,18 @@ describe("names", () => {
         ),
       ),
     ).toBe("ok");
+  });
+
+  test("context problems name the entry by position, never the key", () => {
+    const problem = fixedContextProblem({
+      ok: "v",
+      "cs:secret-key-name": "v",
+    });
+    expect(problem).toMatch(/context entry 2/);
+    expect(problem).not.toContain("secret-key-name");
+    const valueProblem = fixedContextProblem({ "my-key": "v".repeat(129) });
+    expect(valueProblem).toMatch(/context entry 1/);
+    expect(valueProblem).not.toContain("my-key");
   });
 
   test("keyId refuses alias arn, bare id and non-aws partitions", () => {
