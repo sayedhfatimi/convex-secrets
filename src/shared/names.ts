@@ -1,0 +1,211 @@
+import { SecretsError } from "./errors.js";
+import {
+  CONTEXT_PREFIX,
+  MAX_CONTEXT_CHARS,
+  MAX_CONTEXT_ENTRIES,
+  MAX_NAME_CHARS,
+  type SecretsOptions,
+} from "./types.js";
+
+/** Name rules for keyrings, tenants, groups and secrets, and the options check. */
+
+function invalid(message: string, keyring?: string): never {
+  throw new SecretsError(
+    "invalid_argument",
+    message,
+    keyring === undefined ? {} : { keyring },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Keyrings
+// ---------------------------------------------------------------------------
+
+const KEYRING_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+
+export const isKeyringName = (name: unknown): name is string =>
+  typeof name === "string" && KEYRING_NAME.test(name);
+
+export function assertKeyringName(name: unknown): asserts name is string {
+  if (!isKeyringName(name)) {
+    invalid(
+      "a keyring name is a lowercase letter then up to 31 lowercase letters, digits or hyphens",
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tenants, groups and secret names
+// ---------------------------------------------------------------------------
+
+// Control characters (C0, DEL, C1), lone surrogates, and line and paragraph
+// separators. Everything else printable, in any script, is allowed.
+const NOT_PRINTABLE = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u;
+
+/** Why `value` is not a valid tenant, group or secret name, or null. Never echoes it. */
+export function identifierProblem(what: string, value: unknown): string | null {
+  if (typeof value !== "string") return `${what} must be a string`;
+  // Counted in code points, so an emoji is one character.
+  const length = [...value].length;
+  if (length < 1 || length > MAX_NAME_CHARS || NOT_PRINTABLE.test(value)) {
+    return `${what} must be 1–${MAX_NAME_CHARS} printable characters, with no control characters`;
+  }
+  return null;
+}
+
+const assertIdentifier = (what: string, value: unknown) => {
+  const problem = identifierProblem(what, value);
+  if (problem !== null) invalid(problem);
+};
+
+export function assertTenant(tenant: unknown): asserts tenant is string {
+  assertIdentifier("a tenant", tenant);
+}
+
+export function assertGroupName(group: unknown): asserts group is string {
+  assertIdentifier("a group name", group);
+}
+
+export function assertSecretName(name: unknown): asserts name is string {
+  assertIdentifier("a secret name", name);
+}
+
+// ---------------------------------------------------------------------------
+// KMS key ARNs and fixed context
+// ---------------------------------------------------------------------------
+
+const KEY_ARN =
+  /^arn:aws:kms:([a-z]{2}(?:-[a-z]+)+-\d{1,2}):(\d{12}):key\/((?:mrk-[0-9a-f]{32})|(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))$/;
+
+export type ParsedKeyArn = { region: string; account: string; keyId: string };
+
+/**
+ * A KMS key ARN's region, account and key id. Only key ARNs in the `aws`
+ * partition (the host is `kms.<region>.amazonaws.com`): an alias can be
+ * repointed, so alias ARNs are refused, and so are bare key ids, which name
+ * no region. Multi-Region (`mrk-`) keys are accepted.
+ */
+export function parseKeyArn(arn: unknown): ParsedKeyArn {
+  if (typeof arn === "string") {
+    const m = KEY_ARN.exec(arn);
+    if (m)
+      return {
+        region: m[1] as string,
+        account: m[2] as string,
+        keyId: m[3] as string,
+      };
+  }
+  const shape = "arn:aws:kms:<region>:<12-digit account>:key/<key id>";
+  if (typeof arn !== "string" || arn === "")
+    invalid(`a KMS key must be a key ARN, ${shape}`);
+  const s = arn as string;
+  if (/^arn:[^:]*:kms:[^:]*:[^:]*:alias\//.test(s) || s.startsWith("alias/")) {
+    invalid(
+      `a KMS alias can be repointed, so use the key ARN (${shape}), not an alias`,
+    );
+  }
+  if (/^arn:/.test(s) && !s.startsWith("arn:aws:")) {
+    invalid(`only KMS keys in the aws partition are supported (${shape})`);
+  }
+  if (!s.startsWith("arn:"))
+    invalid(`a bare key id names no region: use the key ARN, ${shape}`);
+  return invalid(`a KMS key must be a key ARN, ${shape}`);
+}
+
+const PRINTABLE_ASCII = /^[\x20-\x7e]+$/;
+
+/** Why a KMS keyring's fixed `context` is refused, or null. */
+export function fixedContextProblem(context: unknown): string | null {
+  if (
+    typeof context !== "object" ||
+    context === null ||
+    Array.isArray(context)
+  ) {
+    return "context must be an object of strings";
+  }
+  const entries = Object.entries(context);
+  if (entries.length > MAX_CONTEXT_ENTRIES) {
+    return `context has ${entries.length} entries; the limit is ${MAX_CONTEXT_ENTRIES}`;
+  }
+  for (const [key, value] of entries) {
+    if (!PRINTABLE_ASCII.test(key) || key.length > MAX_CONTEXT_CHARS) {
+      return `a context key must be 1–${MAX_CONTEXT_CHARS} printable ASCII characters`;
+    }
+    if (
+      key.startsWith("$") ||
+      key.startsWith("_") ||
+      key.startsWith(CONTEXT_PREFIX)
+    ) {
+      return `a context key may not start with "$", "_" or "${CONTEXT_PREFIX}" (the component's own)`;
+    }
+    if (typeof value !== "string" || [...value].length > MAX_CONTEXT_CHARS) {
+      return `context "${key}" must be a string of at most ${MAX_CONTEXT_CHARS} characters`;
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// The app's options
+// ---------------------------------------------------------------------------
+
+const isObject = (x: unknown): x is Record<string, unknown> =>
+  typeof x === "object" && x !== null && !Array.isArray(x);
+
+const releasableOk = (decl: Record<string, unknown>) =>
+  decl.releasable === undefined || typeof decl.releasable === "boolean";
+
+/**
+ * Checks the app's options, as `new Secrets(…)` receives them, and throws
+ * `invalid_argument` naming the keyring at fault. Never echoes a value.
+ */
+export function validateOptions(options: SecretsOptions): void {
+  if (!isObject(options) || !isObject(options.keyrings)) {
+    invalid("options must have a keyrings object");
+  }
+  const names = Object.keys(options.keyrings);
+  if (names.length === 0) invalid("declare at least one keyring");
+  for (const name of names) {
+    assertKeyringName(name);
+    const decl: unknown = options.keyrings[name];
+    if (!isObject(decl)) invalid(`keyring ${name} must be an object`, name);
+    const d = decl as Record<string, unknown>;
+    if (!releasableOk(d))
+      invalid(`keyring ${name}: releasable must be a boolean`, name);
+    if (d.kek === "env") continue;
+    if (d.kek !== "aws-kms")
+      invalid(`keyring ${name}: kek must be "env" or "aws-kms"`, name);
+    try {
+      parseKeyArn(d.keyId);
+    } catch (e) {
+      if (e instanceof SecretsError)
+        invalid(`keyring ${name}: ${e.message}`, name);
+      throw e;
+    }
+    const c = d.credentials;
+    const hasQuery = isObject(c) && c.query !== undefined;
+    const hasAction = isObject(c) && c.action !== undefined;
+    if (hasQuery === hasAction) {
+      invalid(
+        `keyring ${name}: credentials must give exactly one of query or action`,
+        name,
+      );
+    }
+    if (d.context !== undefined) {
+      const problem = fixedContextProblem(d.context);
+      if (problem !== null) invalid(`keyring ${name}: ${problem}`, name);
+    }
+  }
+  if (options.testEndpoints !== undefined) {
+    if (!isObject(options.testEndpoints))
+      invalid("testEndpoints must be an object");
+    for (const name of Object.keys(options.testEndpoints)) {
+      if (!Object.hasOwn(options.keyrings, name)) {
+        invalid(
+          `testEndpoints names keyring ${name}, which is not declared`,
+          name,
+        );
+      }
+    }
+  }
+}

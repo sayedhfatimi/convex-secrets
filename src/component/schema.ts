@@ -1,3 +1,68 @@
-import { defineSchema } from "convex/server";
+import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+import {
+  eventFields,
+  vKekRef,
+  vSecretsConfig,
+  vUnavailableGroup,
+} from "../shared/validators.js";
 
-export default defineSchema({});
+export default defineSchema({
+  /** The app's config, recorded by hash (built by the client). */
+  configs: defineTable({
+    hash: v.string(),
+    config: vSecretsConfig,
+  }).index("by_hash", ["hash"]),
+
+  /** One row a group: its wrapped DEK and what wrapped it. */
+  groups: defineTable({
+    tenant: v.optional(v.string()),
+    group: v.string(),
+    keyring: v.string(),
+    dekVersion: v.number(),
+    /** Increments on every put, delete and rotation. */
+    revision: v.number(),
+    /** Kept with the group so the cap needs no count. */
+    secretCount: v.number(),
+    wrappedDek: v.string(),
+    kek: vKekRef,
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_tenant_group", ["tenant", "group"])
+    // Never `_creationTime` in an index (the backend refuses the push);
+    // pages come in creation order anyway.
+    .index("by_keyring", ["keyring"]),
+
+  /** One row a secret: its ciphertext under the group's DEK. */
+  secrets: defineTable({
+    groupId: v.id("groups"),
+    name: v.string(),
+    ciphertext: v.string(),
+    hint: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_group_name", ["groupId", "name"]),
+
+  /** Changes and releases, never values. */
+  events: defineTable(eventFields)
+    .index("by_at", ["at"])
+    .index("by_tenant_at", ["tenant", "at"])
+    .index("by_tenant_group_at", ["tenant", "group", "at"]),
+
+  /** KEK rotation jobs, one unfinished job a keyring. */
+  jobs: defineTable({
+    kind: v.literal("rotateKek"),
+    keyring: v.string(),
+    configHash: v.string(),
+    cursor: v.optional(v.string()),
+    done: v.number(),
+    /** The first `MAX_UNAVAILABLE_LISTED`. */
+    unavailable: v.array(vUnavailableGroup),
+    unavailableCount: v.number(),
+    error: v.optional(v.string()),
+    finished: v.boolean(),
+    startedAt: v.number(),
+    finishedAt: v.optional(v.number()),
+  }).index("by_keyring_finished", ["keyring", "finished"]),
+});
