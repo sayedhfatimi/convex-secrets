@@ -1,5 +1,4 @@
-import type { KekBinding } from "../providers/types.js";
-import type { SecretRef } from "../shared/types.js";
+import type { KekBinding, SecretRef } from "../shared/types.js";
 import { utf8 } from "./bytes.js";
 
 /**

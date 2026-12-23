@@ -76,26 +76,38 @@ node --input-type=module -e "
   const opened = await m.openSealed(released, group);
   if (opened[ref.name] !== plain) throw new Error('openSealed did not open the vector');
   console.log('ok $name/envelope opens the format vector');
+  // A refusal is the entry's own SecretsError class.
+  if (typeof m.SecretsError !== 'function') throw new Error('SecretsError is not exported');
+  const refused = await m.openValue(dek, { ...ref, name: 'other' }, sealed).catch((e) => e);
+  if (!(refused instanceof m.SecretsError) || refused.code !== 'integrity') {
+    throw new Error('a moved value was not refused with SecretsError integrity');
+  }
+  console.log('ok $name/envelope refuses a moved value with SecretsError');
 "
 
 # Its declarations type-check where `convex` is absent, with skipLibCheck off,
 # so a worker's own strict build is not broken by an import of convex types.
+# No DOM lib either: the declarations name nothing beyond ES2022.
 cat >check.ts <<'TS'
 import {
+  type ErrorCode,
   FORMAT_VERSION,
   openSealed,
   type ReleasedKey,
   type SealedGroup,
+  SecretsError,
 } from "@sayedhfatimi/convex-secrets/envelope";
 export const open = (k: ReleasedKey, s: SealedGroup): Promise<Record<string, string>> =>
   openSealed(k, s);
 export const v: 1 = FORMAT_VERSION;
+export const codeOf = (e: unknown): ErrorCode | undefined =>
+  e instanceof SecretsError ? e.code : undefined;
 TS
 cat >tsconfig.json <<'JSON'
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "strict": true,
