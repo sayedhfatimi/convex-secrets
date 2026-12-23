@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { toBase64 } from "../../crypto/bytes.js";
 import { SecretsError } from "../../shared/errors.js";
+import type { KekRef } from "../../shared/types.js";
 import { providerFor, registerProvider, resetProviders } from "../registry.js";
 import type { KekProvider, ProviderContext } from "../types.js";
 import { envProvider } from "./index.js";
@@ -89,6 +90,40 @@ describe("envProvider", () => {
       expect(e.code).toBe("key_unavailable");
       expect(e.message).toBe("SECRETS_KEKS is not set");
     }
+  });
+
+  test("unwrap with the variable unset names it and the group", async () => {
+    const made = await envProvider.generate(context(V1), b);
+    const e = await failure(envProvider.unwrap(context(undefined), b, made));
+    expect(e.code).toBe("key_unavailable");
+    expect(e.message).toBe("SECRETS_KEKS is not set");
+    expect(e).toMatchObject(b);
+  });
+
+  test("a malformed entry keeps its own keyring and names the group", async () => {
+    const pc = context(`${V1},system:1:short`);
+    const made = await envProvider.generate(context(V1), b);
+    for (const call of [
+      () => envProvider.generate(pc, b),
+      () => envProvider.wrap(pc, b, made.dek),
+      () => envProvider.unwrap(pc, b, made),
+    ]) {
+      const e = await failure(call());
+      expect(e.code).toBe("invalid_argument");
+      expect(e).toMatchObject({ ...b, keyring: "system" });
+    }
+  });
+
+  test("a data key wrapped by another kind of holder is integrity", async () => {
+    const made = await envProvider.generate(context(V1), b);
+    const e = await failure(
+      envProvider.unwrap(context(V1), b, {
+        wrappedDek: made.wrappedDek,
+        kek: { kind: "other" } as unknown as KekRef,
+      }),
+    );
+    expect(e.code).toBe("integrity");
+    expect(e).toMatchObject(b);
   });
 
   test("check reports the versions present", async () => {

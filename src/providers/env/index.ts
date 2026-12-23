@@ -6,7 +6,7 @@ import {
 } from "../../shared/errors.js";
 import type { KekBinding } from "../../shared/types.js";
 import type { KekProvider, ProviderContext, WrappedDek } from "../types.js";
-import { parseKeks } from "./keks.js";
+import { type Keks, parseKeks } from "./keks.js";
 
 /**
  * The env KEK holder: keys from the component's `SECRETS_KEKS`. New wraps use
@@ -14,13 +14,29 @@ import { parseKeks } from "./keks.js";
  * with.
  */
 
+/**
+ * `parseKeks` for one call: its error also names `fields`, except that a
+ * malformed entry's own keyring is kept.
+ */
+function keksFor(pc: ProviderContext, fields: SecretsErrorFields): Keks {
+  try {
+    return parseKeks(pc.keks?.());
+  } catch (e) {
+    if (!(e instanceof SecretsError)) throw e;
+    throw new SecretsError(e.code, e.message, {
+      ...fields,
+      ...(e.keyring === undefined ? {} : { keyring: e.keyring }),
+    });
+  }
+}
+
 /** The keyring's keys by version; never empty. */
 function versionsOf(
   pc: ProviderContext,
   keyring: string,
   fields: SecretsErrorFields,
 ): Map<number, Uint8Array> {
-  const versions = parseKeks(pc.keks?.()).get(keyring);
+  const versions = keksFor(pc, fields).get(keyring);
   if (versions === undefined) {
     throw new SecretsError(
       "key_unavailable",
@@ -65,7 +81,7 @@ export const envProvider: KekProvider = {
     // Wrapped by another kind of holder: not ours to open.
     if (w.kek.kind !== "env") throw wrappedDekIntegrityFailed(b);
     const { version } = w.kek;
-    const kek = parseKeks(pc.keks?.()).get(b.keyring)?.get(version);
+    const kek = keksFor(pc, fieldsOf(b)).get(b.keyring)?.get(version);
     if (kek === undefined) {
       throw new SecretsError(
         "key_unavailable",
