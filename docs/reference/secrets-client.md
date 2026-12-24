@@ -113,7 +113,7 @@ One keyring as the app declares it.
 - `releasable` (`boolean`), default `false`. Whether `releaseKey` may hand a group's data key to your app. Off unless declared, so a release is visible in review.
 - `keyId` (`string`), required by the signature. KMS keyrings only: the key ARN (`arn:aws:kms:<region>:<account>:key/<id>`, or a multi-Region `mrk-` id) that new groups' data keys are made under. An alias ARN and a bare key id are refused: the component pins the ARN KMS answers with, and an IAM policy must name the key ARN anyway.
 - `credentials` ([`CredentialsHandle`](hooks.md#credentialshandle)), required by the signature. KMS keyrings only: your callback returning AWS keys for one call.
-- `context` (`Record<string, string>`), optional. KMS keyrings only: fixed entries added to every encryption context, ids only, at most 8, each key and value at most 128 characters; keys may not start with `$`, `_` or `cs:`. Keep the values stable for the life of the data: a group wrapped under one context can't be unwrapped under another.
+- `context` (`Record<string, string>`), optional. KMS keyrings only: fixed entries added to every encryption context, ids only, at most 8, each key and value at most 128 characters; keys may not start with `$`, `_` or `cs:` in any letter case, and no two may differ only by case, since IAM matches context key names case-insensitively. Keep the values stable for the life of the data: a group wrapped under one context can't be unwrapped under another.
 
 **See also:** [Env keys](../env-keys.md), [AWS KMS](../aws-kms.md), [Releasing keys](../releasing-keys.md).
 

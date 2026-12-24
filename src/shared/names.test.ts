@@ -183,6 +183,30 @@ describe("names", () => {
     ).toBe("ok");
   });
 
+  test("fixed context refuses cs: in any letter case", () => {
+    for (const key of ["CS:x", "Cs:x", "cS:x"]) {
+      const problem = fixedContextProblem({ ok: "v", [key]: "v" });
+      expect(problem, key).toMatch(/context entry 2/);
+      expect(problem, key).not.toContain(key);
+      expect(
+        codeOf(() =>
+          validateOptions(options({ users: kms({ context: { [key]: "v" } }) })),
+        ),
+        key,
+      ).toBe("invalid_argument");
+    }
+  });
+
+  test("fixed context refuses keys that differ only by case", () => {
+    const context = { Instance: "a", instance: "b" };
+    const problem = fixedContextProblem(context);
+    expect(problem).toMatch(/context entry 2/);
+    expect(problem?.toLowerCase()).not.toContain("instance");
+    expect(
+      codeOf(() => validateOptions(options({ users: kms({ context }) }))),
+    ).toBe("invalid_argument");
+  });
+
   test("context problems name the entry by position, never the key", () => {
     const problem = fixedContextProblem({
       ok: "v",
