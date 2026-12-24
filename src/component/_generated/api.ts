@@ -10,7 +10,10 @@
 
 import type * as config from "../config.js";
 import type * as credentials from "../credentials.js";
+import type * as events from "../events.js";
+import type * as groups from "../groups.js";
 import type * as queries from "../queries.js";
+import type * as secrets from "../secrets.js";
 
 import type {
   ApiFromModules,
@@ -22,7 +25,10 @@ import { anyApi, componentsGeneric } from "convex/server";
 const fullApi: ApiFromModules<{
   config: typeof config;
   credentials: typeof credentials;
+  events: typeof events;
+  groups: typeof groups;
   queries: typeof queries;
+  secrets: typeof secrets;
 }> = anyApi as any;
 
 /**

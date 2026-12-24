@@ -1,0 +1,415 @@
+import { v } from "convex/values";
+import { providerFor } from "../providers/registry.js";
+import type {
+  KekProvider,
+  ProviderContext,
+  WrappedDek,
+} from "../providers/types.js";
+import { toConvexError } from "../shared/convexErrors.js";
+import { SecretsError, type SecretsErrorFields } from "../shared/errors.js";
+import {
+  assertGroupName,
+  assertKeyringName,
+  assertTenant,
+} from "../shared/names.js";
+import {
+  type KekBinding,
+  type KeyringConfig,
+  type KeyringKind,
+  MAX_SECRETS_PER_GROUP,
+  type SecretsConfig,
+} from "../shared/types.js";
+import { vKekRef, vSecretsConfig } from "../shared/validators.js";
+import { internal } from "./_generated/api.js";
+import type { Doc } from "./_generated/dataModel.js";
+import {
+  type ActionCtx,
+  action,
+  env,
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+  mutation,
+  type QueryCtx,
+} from "./_generated/server.js";
+import { recordConfig } from "./config.js";
+import { providerAccess } from "./credentials.js";
+import { recordEvent } from "./events.js";
+
+/**
+ * Groups: one row each, holding the group's wrapped DEK and what wrapped it.
+ * A DEK is generated only in an action (`create`); the row is written by an
+ * internal mutation that keeps an existing row rather than replace it. Also
+ * the helpers every path uses to reach a group's DEK: queries and mutations
+ * only through a provider that is `inTransaction`, actions through the
+ * keyring's provider with the app's config.
+ */
+
+export type GroupRow = Doc<"groups">;
+
+/** The functions' args naming a group. */
+export const groupArgs = {
+  tenant: v.optional(v.string()),
+  group: v.string(),
+};
+
+/** The args of an action: the config the client built, and its hash. */
+export const configArgs = { config: vSecretsConfig, hash: v.string() };
+
+const vCreated = v.object({ created: v.boolean(), dekVersion: v.number() });
+
+/**
+ * Runs a handler, turning a `SecretsError` into the `ConvexError` that
+ * crosses the component boundary with its code and fields intact. Anything
+ * else (a `ConvexError` from a function this one called) passes unchanged.
+ */
+export async function boundary<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof SecretsError) throw toConvexError(e);
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Names and where things are
+// ---------------------------------------------------------------------------
+
+export function assertGroupRef(a: { tenant?: string; group: string }): void {
+  if (a.tenant !== undefined) assertTenant(a.tenant);
+  assertGroupName(a.group);
+}
+
+/** A group as errors name it: identifiers only. */
+export function groupFields(a: {
+  tenant?: string;
+  group: string;
+  keyring?: string;
+}): SecretsErrorFields {
+  const f: SecretsErrorFields = { group: a.group };
+  if (a.tenant !== undefined) f.tenant = a.tenant;
+  if (a.keyring !== undefined) f.keyring = a.keyring;
+  return f;
+}
+
+/** `group "g"` or `group "g" of tenant "t"`, for messages. */
+export function describeGroup(a: { tenant?: string; group: string }): string {
+  return `group "${a.group}"${a.tenant === undefined ? "" : ` of tenant "${a.tenant}"`}`;
+}
+
+/** What the group's DEK is bound to: its tenant, name and keyring. */
+export function bindingOf(row: GroupRow): KekBinding {
+  const b: KekBinding = { group: row.group, keyring: row.keyring };
+  if (row.tenant !== undefined) b.tenant = row.tenant;
+  return b;
+}
+
+const wrappedOf = (row: GroupRow): WrappedDek => ({
+  wrappedDek: row.wrappedDek,
+  kek: row.kek,
+});
+
+/** The group row for tenant (or none) and group name, or null. */
+export async function findGroup(
+  ctx: Pick<QueryCtx, "db">,
+  tenant: string | undefined,
+  group: string,
+): Promise<GroupRow | null> {
+  // Equality on the optional field: `undefined` finds the untenanted group.
+  return await ctx.db
+    .query("groups")
+    .withIndex("by_tenant_group", (q) =>
+      q.eq("tenant", tenant).eq("group", group),
+    )
+    .unique();
+}
+
+/** `invalid_argument` unless the existing group is under `keyring`. */
+export function assertSameKeyring(row: GroupRow, keyring: string): void {
+  if (row.keyring === keyring) return;
+  throw new SecretsError(
+    "invalid_argument",
+    `${describeGroup(row)} exists under keyring "${row.keyring}", not "${keyring}"`,
+    groupFields({ ...row, keyring }),
+  );
+}
+
+/** The declared keyring, or undefined. */
+function declOf(
+  config: Pick<SecretsConfig, "keyrings">,
+  keyring: string,
+): KeyringConfig | undefined {
+  return Object.hasOwn(config.keyrings, keyring)
+    ? config.keyrings[keyring]
+    : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Provider contexts
+// ---------------------------------------------------------------------------
+
+/** The component's `SECRETS_KEKS`, read when a provider asks, inside a handler. */
+const readKeks = () => env.SECRETS_KEKS;
+
+/**
+ * A query's or mutation's context for the provider of a stored group: no
+ * config reaches these paths, so the keyring's declaration is only its kind,
+ * which is all an in-transaction provider uses (with `keks`).
+ */
+function transactionContext(row: GroupRow): ProviderContext {
+  return {
+    keyring: row.keyring,
+    decl: { kek: row.kek.kind } as KeyringConfig,
+    now: () => Date.now(),
+    // Nothing in a transaction waits.
+    sleep: async () => {},
+    keks: readKeks,
+  };
+}
+
+/**
+ * An action's context for `keyring`'s provider of kind `kind`: the keyring
+ * as the app declared it (when it is still of that kind), the credentials
+ * closure and test endpoint from the config, and the runtime seams.
+ */
+export function actionContext(
+  ctx: Pick<ActionCtx, "runQuery" | "runAction">,
+  config: SecretsConfig,
+  keyring: string,
+  kind: KeyringKind,
+): ProviderContext {
+  const declared = declOf(config, keyring);
+  const decl =
+    declared !== undefined && declared.kek === kind
+      ? declared
+      : ({ kek: kind } as KeyringConfig);
+  return {
+    keyring,
+    decl,
+    ...providerAccess(ctx, config, keyring),
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    keks: readKeks,
+  };
+}
+
+/**
+ * The provider of a stored group, for a query or mutation: `wrong_context`,
+ * before any crypto, when its keys are reachable only from an action.
+ */
+export function transactionProvider(row: GroupRow): KekProvider {
+  const provider = providerFor(row.kek.kind);
+  if (!provider.inTransaction) {
+    throw new SecretsError(
+      "wrong_context",
+      `${describeGroup(row)} is under keyring "${row.keyring}", whose key is reachable only from an action: call this from an action`,
+      groupFields(row),
+    );
+  }
+  return provider;
+}
+
+/** The group's DEK in a query or mutation (`transactionProvider` checked first). */
+export async function dekInTransaction(row: GroupRow): Promise<Uint8Array> {
+  const provider = transactionProvider(row);
+  return await provider.unwrap(
+    transactionContext(row),
+    bindingOf(row),
+    wrappedOf(row),
+  );
+}
+
+/** The group's DEK in an action, under the key recorded with it. */
+export async function dekInAction(
+  ctx: Pick<ActionCtx, "runQuery" | "runAction">,
+  config: SecretsConfig,
+  row: GroupRow,
+): Promise<Uint8Array> {
+  return await providerFor(row.kek.kind).unwrap(
+    actionContext(ctx, config, row.keyring, row.kek.kind),
+    bindingOf(row),
+    wrappedOf(row),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Creating
+// ---------------------------------------------------------------------------
+
+type CreateArgs = {
+  config: SecretsConfig;
+  hash: string;
+  tenant?: string;
+  group: string;
+  keyring: string;
+};
+
+/**
+ * Creates the group in an action: a new DEK from the keyring's provider,
+ * then `insert`, which keeps a row that appeared meanwhile. `dek` is the
+ * new DEK only when this call's row was the one written (`wrappedDek` says
+ * which), so a caller may seal under it without unwrapping again.
+ */
+export async function createIn(
+  ctx: ActionCtx,
+  a: CreateArgs,
+): Promise<{
+  created: boolean;
+  dekVersion: number;
+  fresh?: { dek: Uint8Array; wrappedDek: string };
+}> {
+  assertGroupRef(a);
+  assertKeyringName(a.keyring);
+  const decl = declOf(a.config, a.keyring);
+  if (decl === undefined) {
+    throw new SecretsError(
+      "invalid_argument",
+      `keyring "${a.keyring}" is not declared`,
+      groupFields(a),
+    );
+  }
+  const where = { ...(a.tenant === undefined ? {} : { tenant: a.tenant }) };
+  const existing = await ctx.runQuery(internal.groups.load, {
+    ...where,
+    group: a.group,
+  });
+  if (existing !== null) {
+    assertSameKeyring(existing, a.keyring);
+    return { created: false, dekVersion: existing.dekVersion };
+  }
+  const binding: KekBinding = { ...where, group: a.group, keyring: a.keyring };
+  const made = await providerFor(decl.kek).generate(
+    actionContext(ctx, a.config, a.keyring, decl.kek),
+    binding,
+  );
+  const result = await ctx.runMutation(internal.groups.insert, {
+    config: a.config,
+    hash: a.hash,
+    ...where,
+    group: a.group,
+    keyring: a.keyring,
+    wrappedDek: made.wrappedDek,
+    kek: made.kek,
+  });
+  if (!result.created) {
+    // Another call created it first: this DEK wraps nothing.
+    made.dek.fill(0);
+    return result;
+  }
+  return {
+    ...result,
+    fresh: { dek: made.dek, wrappedDek: made.wrappedDek },
+  };
+}
+
+/**
+ * Creates a group under `keyring`, generating its DEK (so an action).
+ * Idempotent: a group already under that keyring is kept, `created: false`;
+ * under another keyring, `invalid_argument`.
+ */
+export const create = action({
+  args: { ...configArgs, ...groupArgs, keyring: v.string() },
+  returns: vCreated,
+  handler: (ctx, a) =>
+    boundary(async () => {
+      const { fresh, ...result } = await createIn(ctx, a);
+      fresh?.dek.fill(0);
+      return result;
+    }),
+});
+
+/**
+ * Inserts the group with the wrapped DEK an action made, unless a row
+ * exists for `[tenant, group]`: then the new DEK is discarded and the
+ * existing row kept (another keyring: `invalid_argument`). Records the
+ * config by hash, and a `group_created` event when it inserts.
+ */
+export const insert = internalMutation({
+  args: {
+    ...configArgs,
+    ...groupArgs,
+    keyring: v.string(),
+    wrappedDek: v.string(),
+    kek: vKekRef,
+  },
+  returns: vCreated,
+  handler: (ctx, a) =>
+    boundary(async () => {
+      assertGroupRef(a);
+      const existing = await findGroup(ctx, a.tenant, a.group);
+      if (existing !== null) {
+        assertSameKeyring(existing, a.keyring);
+        return { created: false, dekVersion: existing.dekVersion };
+      }
+      await recordConfig(ctx, a.config, a.hash);
+      const now = Date.now();
+      await ctx.db.insert("groups", {
+        ...(a.tenant === undefined ? {} : { tenant: a.tenant }),
+        group: a.group,
+        keyring: a.keyring,
+        dekVersion: 1,
+        revision: 0,
+        secretCount: 0,
+        wrappedDek: a.wrappedDek,
+        kek: a.kek,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await recordEvent(ctx, { kind: "group_created", ...groupFieldsOf(a) });
+      return { created: true, dekVersion: 1 };
+    }),
+});
+
+/** The group row, for an action. */
+export const load = internalQuery({
+  args: groupArgs,
+  handler: async (ctx, a) => await findGroup(ctx, a.tenant, a.group),
+});
+
+// ---------------------------------------------------------------------------
+// Deleting
+// ---------------------------------------------------------------------------
+
+/** An event's where: tenant, group and keyring. */
+export function groupFieldsOf(a: {
+  tenant?: string;
+  group: string;
+  keyring: string;
+}): { tenant?: string; group: string; keyring: string } {
+  return {
+    ...(a.tenant === undefined ? {} : { tenant: a.tenant }),
+    group: a.group,
+    keyring: a.keyring,
+  };
+}
+
+/**
+ * Deletes a group's secrets (at most `MAX_SECRETS_PER_GROUP`, the cap) and
+ * its wrapped DEK, so nothing sealed under that DEK opens through the
+ * component again. False when there was no such group.
+ */
+async function deleteGroupIn(
+  ctx: MutationCtx,
+  a: { tenant?: string; group: string },
+): Promise<boolean> {
+  assertGroupRef(a);
+  const row = await findGroup(ctx, a.tenant, a.group);
+  if (row === null) return false;
+  const secrets = await ctx.db
+    .query("secrets")
+    .withIndex("by_group_name", (q) => q.eq("groupId", row._id))
+    .take(MAX_SECRETS_PER_GROUP);
+  for (const secret of secrets) await ctx.db.delete(secret._id);
+  await ctx.db.delete(row._id);
+  await recordEvent(ctx, { kind: "group_deleted", ...groupFieldsOf(row) });
+  return true;
+}
+
+const deleteGroup = mutation({
+  args: groupArgs,
+  returns: v.boolean(),
+  handler: (ctx, a) => boundary(() => deleteGroupIn(ctx, a)),
+});
+
+export { deleteGroup as delete };

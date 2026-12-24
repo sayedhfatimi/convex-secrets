@@ -23,7 +23,141 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
+    groups: {
+      create: FunctionReference<
+        "action",
+        "internal",
+        {
+          config: {
+            keyrings: Record<
+              string,
+              | { kek: "env"; releasable?: boolean }
+              | {
+                  context?: Record<string, string>;
+                  credentials: { handle: string; kind: "query" | "action" };
+                  kek: "aws-kms";
+                  keyId: string;
+                  releasable?: boolean;
+                }
+            >;
+            testEndpoints?: Record<string, string>;
+          };
+          group: string;
+          hash: string;
+          keyring: string;
+          tenant?: string;
+        },
+        { created: boolean; dekVersion: number },
+        Name
+      >;
+      delete: FunctionReference<
+        "mutation",
+        "internal",
+        { group: string; tenant?: string },
+        boolean,
+        Name
+      >;
+    };
     queries: {
       ping: FunctionReference<"query", "internal", {}, string, Name>;
+    };
+    secrets: {
+      delete: FunctionReference<
+        "mutation",
+        "internal",
+        { group: string; name: string; tenant?: string },
+        boolean,
+        Name
+      >;
+      get: FunctionReference<
+        "query",
+        "internal",
+        { group: string; name: string; tenant?: string },
+        | { ok: true; updatedAt: number; value: string }
+        | { ok: false; reason: "not_found" },
+        Name
+      >;
+      getAction: FunctionReference<
+        "action",
+        "internal",
+        {
+          config: {
+            keyrings: Record<
+              string,
+              | { kek: "env"; releasable?: boolean }
+              | {
+                  context?: Record<string, string>;
+                  credentials: { handle: string; kind: "query" | "action" };
+                  kek: "aws-kms";
+                  keyId: string;
+                  releasable?: boolean;
+                }
+            >;
+            testEndpoints?: Record<string, string>;
+          };
+          group: string;
+          hash: string;
+          name: string;
+          tenant?: string;
+        },
+        | { ok: true; updatedAt: number; value: string }
+        | { ok: false; reason: "not_found" },
+        Name
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        { group: string; tenant?: string },
+        Array<{
+          createdAt: number;
+          hint?: string;
+          name: string;
+          updatedAt: number;
+        }>,
+        Name
+      >;
+      putAction: FunctionReference<
+        "action",
+        "internal",
+        {
+          config: {
+            keyrings: Record<
+              string,
+              | { kek: "env"; releasable?: boolean }
+              | {
+                  context?: Record<string, string>;
+                  credentials: { handle: string; kind: "query" | "action" };
+                  kek: "aws-kms";
+                  keyId: string;
+                  releasable?: boolean;
+                }
+            >;
+            testEndpoints?: Record<string, string>;
+          };
+          group: string;
+          hash: string;
+          hint?: "none" | "last4" | "first8" | { text: string };
+          keyring?: string;
+          name: string;
+          tenant?: string;
+          value: string;
+        },
+        null,
+        Name
+      >;
+      putMutation: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          group: string;
+          hint?: "none" | "last4" | "first8" | { text: string };
+          keyring?: string;
+          name: string;
+          tenant?: string;
+          value: string;
+        },
+        null,
+        Name
+      >;
     };
   };
