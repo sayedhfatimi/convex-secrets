@@ -104,7 +104,7 @@ describe("kmsProvider", () => {
     const made = await kmsProvider.generate(pc, b);
     await kmsProvider.wrap(pc, b, made.dek);
     await kmsProvider.unwrap(pc, b, made);
-    await kmsProvider.rewrap?.(pc, b, made, KEY2);
+    await kmsProvider.rekey({ ...pc, decl: { ...decl, keyId: KEY2 } }, b, made);
     const want = encryptionContext(b, decl);
     expect(bodyJson(sent[0]?.init as RequestInit).EncryptionContext).toEqual(
       want,
@@ -236,18 +236,17 @@ describe("kmsProvider", () => {
     expect(e).toMatchObject(b);
   });
 
-  test("rewrap re-encrypts in one call under one context", async () => {
+  test("rekey re-encrypts in one call under one context", async () => {
     const { fetch, sent } = recorder(["reEncrypt.ok"]);
     const asked: Asked[] = [];
     const w = {
       wrappedDek: okBody("generateDataKey.ok").CiphertextBlob,
       kek: { kind: "aws-kms" as const, keyArn: KEY },
     };
-    const out = await kmsProvider.rewrap?.(
-      context(fetch, CREDS, asked),
+    const out = await kmsProvider.rekey(
+      { ...context(fetch, CREDS, asked), decl: { ...decl, keyId: KEY2 } },
       b,
       w,
-      KEY2,
     );
     const ctx = encryptionContext(b, decl);
     expect(bodyJson(sent[0]?.init as RequestInit)).toEqual({
@@ -277,51 +276,63 @@ describe("kmsProvider", () => {
     expect(e).toMatchObject(b);
   });
 
-  test("rewrap targets the credentials' key arn when it shares the source's home", async () => {
-    // The job names EU_KEY, but the tenant's credentials return KEY2, in
+  test("rekey targets the credentials' key arn when it shares the source's home", async () => {
+    // The keyring names EU_KEY, but the tenant's credentials return KEY2, in
     // the source's region and account: ReEncrypt goes to KEY2.
     const { fetch, sent } = recorder(["reEncrypt.ok"]);
     const asked: Asked[] = [];
-    const out = await kmsProvider.rewrap?.(
-      context(fetch, { ...CREDS, keyArn: KEY2 }, asked),
+    const out = await kmsProvider.rekey(
+      {
+        ...context(fetch, { ...CREDS, keyArn: KEY2 }, asked),
+        decl: { ...decl, keyId: EU_KEY },
+      },
       b,
       { wrappedDek: "AAAA", kek: { kind: "aws-kms", keyArn: KEY } },
-      EU_KEY,
     );
     expect(asked).toEqual([{ purpose: "rewrap", key: EU_KEY, tenant: "t1" }]);
+    expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toBe("https://kms.us-east-1.amazonaws.com/");
     expect(bodyJson(sent[0]?.init as RequestInit).DestinationKeyId).toBe(KEY2);
     expect(out?.kek).toEqual({ kind: "aws-kms", keyArn: KEY2 });
   });
 
-  test("rewrap to a credentials key arn in another region is refused before any call", async () => {
-    const { fetch, sent } = recorder([]);
-    const e = await failure(
-      kmsProvider.rewrap?.(
-        context(fetch, { ...CREDS, keyArn: EU_KEY }),
-        b,
-        { wrappedDek: "AAAA", kek: { kind: "aws-kms", keyArn: KEY } },
-        KEY2,
-      ) as Promise<unknown>,
+  test("rekey to a key in another region is Decrypt under the stored key, then Encrypt", async () => {
+    const encrypted = fixture("encrypt.ok");
+    (encrypted.body as Record<string, string>).KeyId = EU_KEY;
+    const { fetch, sent } = recorder(["decrypt.ok", encrypted]);
+    const asked: Asked[] = [];
+    const out = await kmsProvider.rekey(
+      context(fetch, { ...CREDS, keyArn: EU_KEY }, asked),
+      b,
+      { wrappedDek: "AAAA", kek: { kind: "aws-kms", keyArn: KEY } },
     );
-    expect(e.code).toBe("invalid_argument");
-    expect(sent).toHaveLength(0);
+    expect(sent.map((s) => [s.url, s.headers.get("x-amz-target")])).toEqual([
+      ["https://kms.us-east-1.amazonaws.com/", "TrentService.Decrypt"],
+      ["https://kms.eu-west-2.amazonaws.com/", "TrentService.Encrypt"],
+    ]);
+    expect(bodyJson(sent[1]?.init as RequestInit)).toEqual({
+      KeyId: EU_KEY,
+      Plaintext: okBody("decrypt.ok").Plaintext,
+      EncryptionContext: encryptionContext(b, decl),
+    });
+    expect(asked).toEqual([
+      { purpose: "rewrap", key: KEY, tenant: "t1" },
+      { purpose: "unwrap", key: KEY, tenant: "t1" },
+      { purpose: "wrap", key: EU_KEY, tenant: "t1" },
+    ]);
+    expect(out).toEqual({
+      wrappedDek: okBody("encrypt.ok").CiphertextBlob,
+      kek: { kind: "aws-kms", keyArn: EU_KEY },
+    });
   });
 
-  test("rewrap across regions is refused before any call", async () => {
+  test("rekey of a group already under the target makes no call", async () => {
     const { fetch, sent } = recorder([]);
-    const e = await failure(
-      kmsProvider.rewrap?.(
-        context(fetch),
-        b,
-        {
-          wrappedDek: "AAAA",
-          kek: { kind: "aws-kms", keyArn: KEY },
-        },
-        EU_KEY,
-      ) as Promise<unknown>,
-    );
-    expect(e.code).toBe("invalid_argument");
+    const out = await kmsProvider.rekey(context(fetch), b, {
+      wrappedDek: "AAAA",
+      kek: { kind: "aws-kms", keyArn: KEY },
+    });
+    expect(out).toBeNull();
     expect(sent).toHaveLength(0);
   });
 
@@ -427,7 +438,11 @@ describe("kmsProvider on the replies recorded live (2026-12-24, us-east-1)", () 
       wrappedDek: okBody("encrypt.ok").CiphertextBlob,
       kek: { kind: "aws-kms", keyArn: KEY2 },
     });
-    const moved = await kmsProvider.rewrap?.(pc, b, made, KEY2);
+    const moved = await kmsProvider.rekey(
+      { ...pc, decl: { ...decl, keyId: KEY2 } },
+      b,
+      made,
+    );
     expect(moved).toEqual({
       wrappedDek: re.CiphertextBlob,
       kek: { kind: "aws-kms", keyArn: KEY2 },

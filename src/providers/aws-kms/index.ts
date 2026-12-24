@@ -356,23 +356,6 @@ export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
 
     unwrap: decrypt,
 
-    async rewrap(pc, b, w, targetKeyArn) {
-      kmsDecl(pc, b);
-      const source = storedArn(w, b);
-      // The destination is decided by the credentials (a tenant's own key)
-      // before the region and account are compared; still before any KMS call.
-      const creds = await askCredentials(pc, b, "rewrap", targetKeyArn);
-      const dest = creds.keyArn ?? targetKeyArn;
-      if (!sameHome(source, dest)) {
-        throw new SecretsError(
-          "invalid_argument",
-          `ReEncrypt needs the source and destination keys in one region and account; re-wrap group "${b.group}" by unwrapping and wrapping instead`,
-          fieldsOf(b),
-        );
-      }
-      return await reEncrypt(pc, b, creds, w, source, dest);
-    },
-
     /**
      * KEK rotation: the target is the key the credentials name for the
      * tenant with purpose `rewrap`, else the keyring's `keyId`. A group

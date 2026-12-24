@@ -88,10 +88,10 @@ describe("fake KMS server", () => {
     expect(urls.every((u) => u === `${ORIGIN}/`)).toBe(true);
   });
 
-  test("a rewrap to the second key is a ReEncrypt naming it, and the old key may then go", async () => {
+  test("a rekey to the second key is a ReEncrypt naming it, and the old key may then go", async () => {
     const { provider, pc, local } = setup();
     const made = await provider.generate(pc(KEY1), b);
-    const moved = await provider.rewrap?.(pc(KEY2), b, made, KEY2);
+    const moved = await provider.rekey(pc(KEY2), b, made);
     expect(moved?.kek).toEqual({ kind: "aws-kms", keyArn: KEY2 });
     await local("POST", "/_fake/keys/disable", { arn: KEY1 });
     expect(await provider.unwrap(pc(KEY2), b, moved as typeof made)).toEqual(
