@@ -21,7 +21,7 @@ Group secrets that are used together:
 | Secrets in a group      | at most 100, so a group is rotated in one step       |
 | A `{ text }` hint       | at most 64 characters                                |
 
-"Printable" also leaves out line and paragraph separators, invisible format characters (Unicode category Cf, which includes bidi controls, zero-width characters, the soft hyphen and tag characters) unassigned code points and a few other invisible characters (U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164 and U+FFA0), any of which can make a name display as another. That also refuses emoji joined with a zero-width joiner, such as 👨‍👩‍👧, flags spelt with tag characters, such as 🏴󠁧󠁢󠁥󠁮󠁧󠁿, and the zero-width non-joiner of Persian and Indic spelling: use plain ids for groups and names.
+"Printable" also leaves out line and paragraph separators, invisible format characters (Unicode category Cf, which includes bidi controls, zero-width characters, the soft hyphen and tag characters), unassigned code points and a few other invisible characters (U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164 and U+FFA0), any of which can make a name display as another. That also refuses emoji joined with a zero-width joiner, such as 👨‍👩‍👧, flags spelt with tag characters, such as 🏴󠁧󠁢󠁥󠁮󠁧󠁿, and the zero-width non-joiner of Persian and Indic spelling: use plain ids for groups and names. Variation selectors (U+FE0E, U+FE0F and the Mongolian ones) are allowed on purpose, because emoji and Mongolian spelling need them, so a name with U+FE0F and the same name without it are two names that look alike.
 
 The names are your data, stored in plain text, and they appear in errors, events and (for KMS) CloudTrail. Use ids, not personal details: `user:<id>`, never an email address.
 
