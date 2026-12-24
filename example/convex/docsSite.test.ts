@@ -7,8 +7,8 @@ import { describe, expect, test } from "vitest";
 /**
  * The docs site's own gates (it is cloned from its siblings' sites, and its
  * checks accept less than GitHub's renderer does), plus the status of the
- * AWS KMS keyring, which stays experimental until its live test has passed
- * and the pages are moved on.
+ * AWS KMS keyring: supported since its live test of 2026-12-24, with what
+ * that test didn't prove kept in view.
  */
 
 const raw = (glob: Record<string, unknown>) => glob as Record<string, string>;
@@ -226,24 +226,51 @@ describe("docs site gates", () => {
 
 /**
  * AWS KMS is called supported only after its live test (spec, Constraints).
- * Until the pages are moved on, every page that states its status says this,
- * and none says otherwise. The live test ran on 2026-12-24 and Verified live
- * records it; the status on the other pages changes, with this test, when
- * that record has been reviewed.
+ * It passed on 2026-12-24, so every page that states the status says so,
+ * links Verified live, and names what wasn't proven live; no page still
+ * calls the keyring experimental or untested against real KMS.
  */
-const KMS_STATUS = "experimental until its live test has passed";
+const KMS_STATUS = "supported, live-tested against aws kms on 2026-12-24";
+
+/** What the live test didn't prove, named wherever the status is stated. */
+const NOT_PROVEN = [
+  "across aws accounts",
+  "across regions or accounts",
+  "throttling",
+  "multi-region keys",
+  "per-tenant keys",
+];
 
 describe("the AWS KMS keyring's status", () => {
-  test("the README, AWS KMS and the changelog state it", () => {
+  test("the README, AWS KMS, Verified live and the changelog state it, with its caveats and a link to Verified live", () => {
     const texts = {
-      "README.md": pages["../../README.md"],
-      "docs/aws-kms.md": pages["../../docs/aws-kms.md"],
-      "CHANGELOG.md": changelog,
-    };
-    const missing = Object.entries(texts)
-      .filter(([, text]) => !(text ?? "").toLowerCase().includes(KMS_STATUS))
-      .map(([name]) => name);
-    expect(missing).toEqual([]);
+      "README.md": [pages["../../README.md"], "docs/verified-live.md"],
+      "docs/aws-kms.md": [pages["../../docs/aws-kms.md"], "(verified-live.md)"],
+      "docs/verified-live.md": [
+        pages["../../docs/verified-live.md"],
+        "(#not-proven-live)",
+      ],
+      "CHANGELOG.md": [changelog, "(docs/verified-live.md)"],
+    } as const;
+    const bad: string[] = [];
+    for (const [name, [text, link]] of Object.entries(texts)) {
+      const plain = prose(text ?? "").replace(/\*\*/g, "");
+      const lower = plain.toLowerCase();
+      const at = lower.indexOf(KMS_STATUS);
+      if (at < 0) {
+        bad.push(`${name}: no status`);
+        continue;
+      }
+      // The caveats and the link belong to the status: the paragraph it is in.
+      const start = lower.lastIndexOf("\n\n", at) + 1;
+      const end = lower.indexOf("\n\n", at);
+      const paragraph = lower.slice(start, end < 0 ? undefined : end);
+      if (!paragraph.includes(link)) bad.push(`${name}: no link ${link}`);
+      for (const caveat of NOT_PROVEN) {
+        if (!paragraph.includes(caveat)) bad.push(`${name}: no "${caveat}"`);
+      }
+    }
+    expect(bad).toEqual([]);
   });
 
   test("Verified live records the live run: its date, its commit and what it didn't prove", () => {
@@ -254,16 +281,23 @@ describe("the AWS KMS keyring's status", () => {
     expect(page).toMatch(/^## Not proven live$/m);
   });
 
-  test("no sentence calls the AWS KMS keyring supported", () => {
-    const claim =
-      /\b(aws kms|kms keyrings?|kms)\b[^.]*\b(is|are|now) supported\b/i;
+  test("no sentence calls the AWS KMS keyring experimental or untested against real KMS", () => {
+    const stale = [
+      /\b(aws kms|kms keyrings?|kms)\b[^.]*\bexperimental\b/i,
+      /until its live test has (passed|run)/i,
+      /has not yet (called|reached) real (aws )?kms/i,
+      /no call has yet reached real/i,
+      /\blive test\b[^.]*\b(will prove|has not run)\b/i,
+    ];
     const found: string[] = [];
     for (const [path, text] of [
       ...Object.entries(pages),
       ["../../CHANGELOG.md", changelog ?? ""] as const,
     ]) {
       for (const sentence of prose(text).split(/(?<=\.)\s+/)) {
-        if (claim.test(sentence)) found.push(`${repoPath(path)}: ${sentence}`);
+        if (stale.some((r) => r.test(sentence))) {
+          found.push(`${repoPath(path)}: ${sentence}`);
+        }
       }
     }
     expect(found).toEqual([]);

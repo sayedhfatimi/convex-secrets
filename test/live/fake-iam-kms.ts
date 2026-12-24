@@ -8,8 +8,8 @@ import { fakeKmsServer } from "../fake-kms-server.js";
  * it carries (`EncryptionContext`, `SourceEncryptionContext`,
  * `DestinationEncryptionContext`) has `instance` = `lt-1`, `cs:keyring`
  * starting `lt-`, and no keys beyond `cs:keyring`, `cs:group`, `cs:tenant`
- * and `instance`. `POST /_iam/alias {"on":true}` stands in for the policy
- * version naming the alias ARN: every operation but `DescribeKey` refused.
+ * and `instance`. `POST /_iam/alias {"on":true}` stands in for the inline
+ * policy swapped to name the alias ARN: every operation but `DescribeKey` refused.
  * Real IAM is what the live run proves; this proves only that the harness
  * reports such refusals.
  *

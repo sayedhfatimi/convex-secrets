@@ -90,11 +90,11 @@ cd test/live && bunx convex run live:step2
 
 ## 3. The IAM policy names the alias ARN (orchestrator swaps the policy)
 
-1. Make the IAM policy version that names the alias ARN (not the key ARN) the default. IAM changes take a few seconds to apply: wait about 30 s.
+1. Save the IAM user's inline policy as it is (`aws iam get-user-policy`), then replace it with `aws iam put-user-policy`: the same policy, with the alias ARN (not the key ARN) as the `Resource` of its key statements. The live user's policy is an inline policy, so this is an inline-policy swap, not a managed-policy version. IAM changes take a few seconds to apply: wait about 30 s.
 2. `cd test/live && bunx convex run live:step3`: expect `check()` and `createGroup` on `lt-a` refused (`refused: true`, `access_denied`) with the alias cause listed. The keyring's config still names the key ARN: only the policy changed. If it isn't refused yet, wait and run it again.
-3. Restore the original policy version as the default, wait, and confirm: `cd test/live && bunx convex run live:step3 '{"expect":"ok"}'` (a check and a round trip that pass).
+3. Restore the saved policy with `aws iam put-user-policy`, read it back and check it is byte-identical to the saved one, wait, and confirm: `cd test/live && bunx convex run live:step3 '{"expect":"ok"}'` (a check and a round trip that pass).
 
-As in step 2, the alias cause is listed for any refusal; the evidence is refused under the alias version against `expect: "ok"` under the original, with nothing else changed.
+As in step 2, the alias cause is listed for any refusal; the evidence is refused under the alias policy against `expect: "ok"` under the original, with nothing else changed.
 
 ## 4. KEK rotation and moves
 
