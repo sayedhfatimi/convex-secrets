@@ -26,7 +26,7 @@ What holds a keyring's key-encryption key: the `SECRETS_KEKS` environment variab
 /** 1–128 printable characters, no control characters; absent = single-tenant. */
 ```
 
-A tenant: 1 to 128 printable characters, no control characters. Leave it out everywhere in a single-tenant app ([Tenants](../tenants.md)).
+A tenant: 1 to 128 printable characters, no control characters ([Names and limits](../groups-and-secrets.md#names-and-limits): no bidi controls or zero-width characters either). Leave it out everywhere in a single-tenant app ([Tenants](../tenants.md)).
 
 ### `GroupName`
 
@@ -34,7 +34,7 @@ A tenant: 1 to 128 printable characters, no control characters. Leave it out eve
 /** 1–128 printable characters, no control characters; app-chosen, e.g. `"user:abc"`. */
 ```
 
-A group's name, chosen by your app: 1 to 128 printable characters, no control characters.
+A group's name, chosen by your app: 1 to 128 printable characters, no control characters ([Names and limits](../groups-and-secrets.md#names-and-limits): no bidi controls or zero-width characters either).
 
 ### `SecretName`
 
@@ -42,7 +42,7 @@ A group's name, chosen by your app: 1 to 128 printable characters, no control ch
 /** 1–128 printable characters, no control characters. */
 ```
 
-A secret's name within its group: 1 to 128 printable characters, no control characters.
+A secret's name within its group: 1 to 128 printable characters, no control characters ([Names and limits](../groups-and-secrets.md#names-and-limits): no bidi controls or zero-width characters either).
 
 ### `SecretRef`
 
