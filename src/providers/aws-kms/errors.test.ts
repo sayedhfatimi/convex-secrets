@@ -36,10 +36,15 @@ describe("classifyKms", () => {
       retry: false,
       awsCode: "SomethingNewException",
     });
-    // An unknown code on a 5xx is still a 5xx.
+    // An unlisted code is final even on a 5xx: only a bare 5xx (no AWS
+    // code) is retried.
     expect(
       classifyKms(502, body({ __type: "SomethingNewException" })),
-    ).toMatchObject({ code: "kms_unavailable", retry: true });
+    ).toMatchObject({ code: "kms_unavailable", retry: false });
+    expect(classifyKms(502, "")).toMatchObject({
+      code: "kms_unavailable",
+      retry: true,
+    });
   });
 
   test("namespaced __type is sanitised", () => {

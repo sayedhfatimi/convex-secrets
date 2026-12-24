@@ -246,6 +246,49 @@ describe("kmsProvider", () => {
     expect(asked).toEqual([{ purpose: "rewrap", key: KEY2, tenant: "t1" }]);
   });
 
+  test("a GenerateDataKey plaintext that is not 32 bytes is a malformed reply", async () => {
+    const reply = fixture("generateDataKey.ok");
+    (reply.body as Record<string, string>).Plaintext = toBase64(
+      new Uint8Array(16),
+    );
+    const { fetch } = recorder([reply]);
+    const e = await failure(kmsProvider.generate(context(fetch), b));
+    expect(e.code).toBe("kms_unavailable");
+    expect(e.message).toContain("Plaintext");
+    expect(e).toMatchObject(b);
+  });
+
+  test("rewrap targets the credentials' key arn when it shares the source's home", async () => {
+    // The job names EU_KEY, but the tenant's credentials return KEY2, in
+    // the source's region and account: ReEncrypt goes to KEY2.
+    const { fetch, sent } = recorder(["reEncrypt.ok"]);
+    const asked: Asked[] = [];
+    const out = await kmsProvider.rewrap?.(
+      context(fetch, { ...CREDS, keyArn: KEY2 }, asked),
+      b,
+      { wrappedDek: "AAAA", kek: { kind: "aws-kms", keyArn: KEY } },
+      EU_KEY,
+    );
+    expect(asked).toEqual([{ purpose: "rewrap", key: EU_KEY, tenant: "t1" }]);
+    expect(sent[0]?.url).toBe("https://kms.us-east-1.amazonaws.com/");
+    expect(bodyJson(sent[0]?.init as RequestInit).DestinationKeyId).toBe(KEY2);
+    expect(out?.kek).toEqual({ kind: "aws-kms", keyArn: KEY2 });
+  });
+
+  test("rewrap to a credentials key arn in another region is refused before any call", async () => {
+    const { fetch, sent } = recorder([]);
+    const e = await failure(
+      kmsProvider.rewrap?.(
+        context(fetch, { ...CREDS, keyArn: EU_KEY }),
+        b,
+        { wrappedDek: "AAAA", kek: { kind: "aws-kms", keyArn: KEY } },
+        KEY2,
+      ) as Promise<unknown>,
+    );
+    expect(e.code).toBe("invalid_argument");
+    expect(sent).toHaveLength(0);
+  });
+
   test("rewrap across regions is refused before any call", async () => {
     const { fetch, sent } = recorder([]);
     const e = await failure(
