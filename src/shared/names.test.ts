@@ -1,4 +1,4 @@
-import type { FunctionReference } from "convex/server";
+import { type FunctionReference, makeFunctionReference } from "convex/server";
 import { describe, expect, test } from "vitest";
 import type { KeyringDecl, SecretsOptions } from "./convexTypes.js";
 import { SecretsError } from "./errors.js";
@@ -299,5 +299,55 @@ describe("validateOptions", () => {
         ),
       ),
     ).toBe("invalid_argument");
+  });
+
+  test("testEndpoints refuses an env keyring and a public host", () => {
+    for (const [keyrings, url] of [
+      [{ app: { kek: "env" } as KeyringDecl }, "http://127.0.0.1:4566"],
+      [{ users: kms() }, "https://kms.us-east-1.amazonaws.com"],
+      [{ users: kms() }, 4566 as unknown as string],
+    ] as const) {
+      const name = Object.keys(keyrings)[0] as string;
+      expect(
+        codeOf(() =>
+          validateOptions(
+            options(keyrings, { testEndpoints: { [name]: url } }),
+          ),
+        ),
+        `${name} ${url}`,
+      ).toBe("invalid_argument");
+    }
+  });
+
+  test("a credentials handle must be a function reference", () => {
+    for (const ref of [null, "", 7, {}, { name: "x" }]) {
+      for (const side of ["query", "action"]) {
+        expect(
+          codeOf(() =>
+            validateOptions(
+              options({
+                users: kms({ credentials: { [side]: ref } as never }),
+              }),
+            ),
+          ),
+          `${side} ${JSON.stringify(ref)}`,
+        ).toBe("invalid_argument");
+      }
+    }
+    // A name string, a reference object and a component reference pass.
+    const component = { [Symbol.for("toReferencePath")]: "_reference/x" };
+    for (const ref of [
+      credentialsRef,
+      makeFunctionReference<"query">("secrets:awsCredentials"),
+      component,
+    ]) {
+      expect(
+        codeOf(() =>
+          validateOptions(
+            options({ users: kms({ credentials: { query: ref as never } }) }),
+          ),
+        ),
+      ).toBe("ok");
+    }
   });
 });

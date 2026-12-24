@@ -1,6 +1,8 @@
 // The awsJson1_1 caller is ported from convex-fleet 0.6.0
 // (src/providers/aws/query.ts, `awsJson`; src/shared/http.ts,
 // `providerFetch`), same author, Apache-2.0, with KMS's own retries.
+
+import { endpointSecrets } from "../../shared/endpoints.js";
 import { SecretsError, type SecretsErrorFields } from "../../shared/errors.js";
 import { sized } from "../../shared/http.js";
 import { scrub } from "../../shared/scrub.js";
@@ -84,7 +86,7 @@ export async function kmsCall(
     creds.accessKeyId,
     creds.secretAccessKey,
     creds.sessionToken,
-    pc.endpoint,
+    ...endpointSecrets(pc.endpoint),
     ...(opts.secrets ?? []),
   ].filter((s): s is string => typeof s === "string" && s !== "");
   const clean = (s: string) => scrub(s, secrets).slice(0, MAX_ERROR_MESSAGE);

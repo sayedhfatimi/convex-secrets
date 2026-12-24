@@ -8,6 +8,8 @@
  * @module
  */
 
+import type * as config from "../config.js";
+import type * as credentials from "../credentials.js";
 import type * as queries from "../queries.js";
 
 import type {
@@ -18,6 +20,8 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  config: typeof config;
+  credentials: typeof credentials;
   queries: typeof queries;
 }> = anyApi as any;
 

@@ -1,4 +1,5 @@
 import type { SecretsOptions } from "./convexTypes.js";
+import { testEndpointProblem } from "./endpoints.js";
 import { SecretsError } from "./errors.js";
 import {
   CONTEXT_PREFIX,
@@ -157,6 +158,24 @@ export function fixedContextProblem(context: unknown): string | null {
 const isObject = (x: unknown): x is Record<string, unknown> =>
   typeof x === "object" && x !== null && !Array.isArray(x);
 
+/**
+ * A Convex function reference as `createFunctionHandle` takes it: a
+ * function's name or handle string, or a reference object (`internal.x.y`,
+ * `makeFunctionReference`, a component's reference). Read by the symbols
+ * Convex marks them with, so this module imports no `convex`.
+ */
+function isFunctionReference(x: unknown): boolean {
+  if (typeof x === "string") return x !== "";
+  if ((typeof x !== "object" && typeof x !== "function") || x === null) {
+    return false;
+  }
+  const r = x as Record<symbol, unknown>;
+  return (
+    typeof r[Symbol.for("functionName")] === "string" ||
+    typeof r[Symbol.for("toReferencePath")] === "string"
+  );
+}
+
 const releasableOk = (decl: Record<string, unknown>) =>
   decl.releasable === undefined || typeof decl.releasable === "boolean";
 
@@ -196,6 +215,13 @@ export function validateOptions(options: SecretsOptions): void {
         name,
       );
     }
+    const ref = (c as Record<string, unknown>)[hasQuery ? "query" : "action"];
+    if (!isFunctionReference(ref)) {
+      invalid(
+        `keyring ${name}: credentials.${hasQuery ? "query" : "action"} must be a function reference`,
+        name,
+      );
+    }
     if (d.context !== undefined) {
       const problem = fixedContextProblem(d.context);
       if (problem !== null) invalid(`keyring ${name}: ${problem}`, name);
@@ -204,13 +230,22 @@ export function validateOptions(options: SecretsOptions): void {
   if (options.testEndpoints !== undefined) {
     if (!isObject(options.testEndpoints))
       invalid("testEndpoints must be an object");
-    for (const name of Object.keys(options.testEndpoints)) {
+    for (const [name, url] of Object.entries(options.testEndpoints)) {
       if (!Object.hasOwn(options.keyrings, name)) {
         invalid(
           `testEndpoints names keyring ${name}, which is not declared`,
           name,
         );
       }
+      // An env keyring makes no calls for an endpoint to replace.
+      if (options.keyrings[name]?.kek !== "aws-kms") {
+        invalid(
+          `testEndpoints names keyring ${name}, which is not a KMS keyring`,
+          name,
+        );
+      }
+      const problem = testEndpointProblem(url);
+      if (problem !== null) invalid(`testEndpoints.${name} ${problem}`, name);
     }
   }
 }

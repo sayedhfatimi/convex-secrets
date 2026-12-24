@@ -316,4 +316,30 @@ describe("kmsCall", () => {
     );
     expect(e.message).not.toContain(CREDS.secretAccessKey);
   });
+
+  test("a test endpoint's secret path scrubbed from errors", async () => {
+    const path = "/stand-in-secret-path-0c9e";
+    const endpoint = `http://127.0.0.1:4599${path}`;
+    const { fetch } = recorder([
+      {
+        status: 400,
+        body: {
+          __type: "AccessDeniedException",
+          Message: `no route ${path} (via ${endpoint})`,
+        },
+      },
+    ]);
+    const e = await failure(
+      kmsCall(
+        { ...context(fetch), endpoint },
+        CREDS,
+        "us-east-1",
+        "Decrypt",
+        decryptBody,
+      ),
+    );
+    expect(e.code).toBe("access_denied");
+    expect(e.message).not.toContain(path);
+    expect(e.message).not.toContain("stand-in-secret");
+  });
 });
