@@ -49,8 +49,7 @@ export function causesFor(
       ];
     case "MissingAuthenticationTokenException":
       return [
-        "the request carried no credentials (the credentials callback returned no access key, or the request was sent unsigned)",
-        "a proxy removed the Authorization header on the way to KMS",
+        "the request carried no credentials: a proxy or gateway between the deployment and KMS removed its Authorization header",
       ];
     case "ExpiredTokenException":
       return [
