@@ -320,15 +320,22 @@ export async function createIn(
     actionContext(ctx, a.config, a.keyring, decl.kek, a),
     binding,
   );
-  const result = await ctx.runMutation(internal.groups.insert, {
-    config: a.config,
-    hash: a.hash,
-    ...where,
-    group: a.group,
-    keyring: a.keyring,
-    wrappedDek: made.wrappedDek,
-    kek: made.kek,
-  });
+  let result: { created: boolean; dekVersion: number };
+  try {
+    result = await ctx.runMutation(internal.groups.insert, {
+      config: a.config,
+      hash: a.hash,
+      ...where,
+      group: a.group,
+      keyring: a.keyring,
+      wrappedDek: made.wrappedDek,
+      kek: made.kek,
+    });
+  } catch (e) {
+    // Nothing stored this DEK's wrapping: it wraps nothing.
+    made.dek.fill(0);
+    throw e;
+  }
   if (!result.created) {
     // Another call created it first: this DEK wraps nothing.
     made.dek.fill(0);
