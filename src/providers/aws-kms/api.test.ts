@@ -10,7 +10,7 @@ import {
 } from "../../../test/kms.js";
 import { SecretsError } from "../../shared/errors.js";
 import type { ProviderContext } from "../types.js";
-import { kmsCall } from "./api.js";
+import { kmsCall, kmsCodeOf } from "./api.js";
 
 function context(
   fetch: typeof globalThis.fetch,
@@ -254,6 +254,40 @@ describe("kmsCall", () => {
     expect(sent).toHaveLength(1);
     expect(e.code).toBe("access_denied");
     expect(e.message).toContain("kms:Decrypt");
+  });
+
+  test("a failure's AWS code is read off the error, not its text", async () => {
+    const denied = await failure(
+      kmsCall(
+        context(recorder(["decrypt.accessDenied"]).fetch),
+        CREDS,
+        "us-east-1",
+        "Decrypt",
+        decryptBody,
+      ),
+    );
+    expect(kmsCodeOf(denied)).toBe("AccessDeniedException");
+    const bare = await failure(
+      kmsCall(
+        context(
+          recorder([
+            { status: 500, body: "" },
+            { status: 500, body: "" },
+            { status: 500, body: "" },
+          ]).fetch,
+        ),
+        CREDS,
+        "us-east-1",
+        "Decrypt",
+        decryptBody,
+      ),
+    );
+    expect(kmsCodeOf(bare)).toBeUndefined();
+    // A look-alike made elsewhere carries no code.
+    expect(
+      kmsCodeOf(new SecretsError("access_denied", denied.message)),
+    ).toBeUndefined();
+    expect(kmsCodeOf(new Error("x"))).toBeUndefined();
   });
 
   test("a 200 that is not JSON is kms_unavailable, not retried", async () => {

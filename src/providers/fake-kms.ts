@@ -32,6 +32,12 @@ export type FakeKmsOptions = {
    * not the key, so every operation is refused as the key's `Resource`.
    */
   aliasPolicy?: boolean;
+  /**
+   * Fields DescribeKey answers with in place of the key's own: a key of
+   * another usage or spec, or a state the fake doesn't model (e.g.
+   * `PendingImport`).
+   */
+  describeKey?: { KeyState?: string; KeyUsage?: string; KeySpec?: string };
 };
 
 /** One request the fake received, refused or not. */
@@ -448,6 +454,7 @@ export function createFakeKms(options: FakeKmsOptions = {}): FakeKms {
             KeyUsage: "ENCRYPT_DECRYPT",
             MultiRegion: (m[3] as string).startsWith("mrk-"),
             Origin: "AWS_KMS",
+            ...options.describeKey,
           },
         };
       }
