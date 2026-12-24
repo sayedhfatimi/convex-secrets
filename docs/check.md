@@ -25,7 +25,7 @@ npx convex run usage:checkKeyrings
 For each declared keyring (or the one named), in order:
 
 - **Env keyring:** `keks present` (the keyring has entries in `SECRETS_KEKS`), `versions` (the versions present), `round trip` (a new data key wrapped under the highest version, unwrapped, and a random probe sealed and opened under it), then `groups`: how many groups need a version that is missing, reported as `groupsNeedingMissingVersions`.
-- **KMS keyring:** `credentials` (your callback answered, asked with purpose `check` about the keyring's `keyId`), `describe key` (the key's state, usage and spec), `generate data key`, `decrypt (pinned)` (pinned to the ARN `GenerateDataKey` answered with), `seal and open`, and `latencyMs`, the KMS round trip's time. It stops at the first failed step. When it finds the key itself unavailable (disabled, pending deletion, gone), a `groups` step counts the groups stored under it.
+- **KMS keyring:** `credentials` (your callback answered, asked with purpose `check` about the keyring's `keyId`), `describe key` (the key's state, usage and spec: `Enabled`, or `Updating` for a multi-Region key whose primary Region is changing, passes), `generate data key`, `decrypt (pinned)` (pinned to the ARN `GenerateDataKey` answered with), `seal and open`, and `latencyMs`, the KMS round trip's time. It stops at the first failed step. When it finds the key itself unavailable (disabled, pending deletion, gone), a `groups` step counts the groups stored under it.
 
 Nothing is written to the groups or secrets tables: the probe uses a group of its own that is never stored. One keyring's failure never stops the others; each report has its own `ok`.
 
