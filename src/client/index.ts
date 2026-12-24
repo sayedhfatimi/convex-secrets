@@ -59,6 +59,10 @@ export type {
   UnavailableGroup,
 } from "../shared/types.js";
 export { credentialsArgs } from "../shared/validators.js";
+export {
+  type AwsEnvCredentialNames,
+  awsEnvCredentials,
+} from "./credentials.js";
 
 type QueryCtx = Pick<GenericQueryCtx<GenericDataModel>, "runQuery">;
 type MutationCtx = Pick<
