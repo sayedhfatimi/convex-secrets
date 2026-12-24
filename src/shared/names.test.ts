@@ -200,8 +200,15 @@ describe("names", () => {
   test("fixed context refuses keys that differ only by case", () => {
     const context = { Instance: "a", instance: "b" };
     const problem = fixedContextProblem(context);
-    expect(problem).toMatch(/context entry 2/);
+    expect(problem).toMatch(/context entry 2:.*of entry 1;/);
     expect(problem?.toLowerCase()).not.toContain("instance");
+    const apart = fixedContextProblem({
+      Instance: "a",
+      ok: "v",
+      INSTANCE: "b",
+    });
+    expect(apart).toMatch(/context entry 3:.*of entry 1;/);
+    expect(apart?.toLowerCase()).not.toContain("instance");
     expect(
       codeOf(() => validateOptions(options({ users: kms({ context }) }))),
     ).toBe("invalid_argument");
