@@ -30,6 +30,7 @@ These are the pages of the convex-secrets documentation, in reading order. They 
 
 ## Guides
 
+- [Guides](guides/README.md): what the guides build.
 - [Users' API keys](guides/users-api-keys.md): store each user's keys for upstream services, list them by hint, and use them on the server.
 - [From env keys to AWS KMS](guides/env-to-kms.md): start on an env keyring and move groups to a KMS keyring later, with no downtime.
 
