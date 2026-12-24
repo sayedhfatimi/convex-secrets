@@ -1,0 +1,267 @@
+/// <reference types="vite/client" />
+import { describe, expect, test } from "vitest";
+
+// Follows convex-fleet 0.6.0 (example/convex/docsSite.test.ts), same
+// author, Apache-2.0.
+
+/**
+ * The docs site's own gates (it is cloned from its siblings' sites, and its
+ * checks accept less than GitHub's renderer does), plus the status of the
+ * AWS KMS keyring, which stays experimental until its live test has run.
+ */
+
+const raw = (glob: Record<string, unknown>) => glob as Record<string, string>;
+
+const pages = raw(
+  import.meta.glob(["../../README.md", "../../docs/**/*.md"], {
+    query: "?raw",
+    import: "default",
+    eager: true,
+  }),
+);
+const changelog = Object.values(
+  raw(
+    import.meta.glob("../../CHANGELOG.md", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    }),
+  ),
+)[0];
+
+const repoPath = (path: string) => path.replace(/^(\.\.\/)+/, "");
+const docsPages = Object.entries(pages).filter(([path]) =>
+  repoPath(path).startsWith("docs/"),
+);
+
+/** The text outside code fences. */
+const prose = (markdown: string) => markdown.replace(/^```[\s\S]*?^```$/gm, "");
+
+/** GitHub's heading slug: lower-case, anything but letters, digits, `-` and `_` dropped, spaces to `-`. */
+function slug(heading: string): string {
+  return heading
+    .toLowerCase()
+    .replace(/[^a-z0-9_\- ]/g, "")
+    .replace(/ /g, "-");
+}
+
+/** Every heading outside code fences: its level, its text and its line. */
+function headings(markdown: string) {
+  const found: { level: number; text: string }[] = [];
+  for (const m of prose(markdown).matchAll(/^(#{1,6}) +(.+?) *#*$/gm)) {
+    found.push({ level: (m[1] as string).length, text: m[2] as string });
+  }
+  return found;
+}
+
+/** The slugs a link may target: every heading but the page's `# title`. */
+function targets(markdown: string): Set<string> {
+  const slugs = new Set<string>();
+  const seen = new Map<string, number>();
+  headings(markdown).forEach((h, i) => {
+    const base = slug(h.text);
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    if (i === 0 && h.level === 1) return;
+    slugs.add(n === 0 ? base : `${base}-${n}`);
+  });
+  return slugs;
+}
+
+/** Resolve `target` against the directory of `from` (both `../../`-rooted glob keys). */
+function resolveLink(from: string, target: string): string {
+  const parts = from.split("/").slice(0, -1);
+  for (const part of target.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part !== ".") parts.push(part);
+  }
+  return parts.join("/");
+}
+
+/** The lines after `**Parameters:**` or `**Fields:**` that are its bullets, nested ones included. */
+function parameterBullets(markdown: string): string[] {
+  const bullets: string[] = [];
+  const lines = prose(markdown).split("\n");
+  lines.forEach((line, i) => {
+    if (!/^\*\*(?:Parameters|Fields):\*\*/.test(line)) return;
+    for (const next of lines.slice(i + 1)) {
+      if (/^\s*- /.test(next)) bullets.push(next.trim());
+      else if (next.trim() !== "") break;
+    }
+  });
+  return bullets;
+}
+
+/** The forms the site accepts for one parameter bullet. */
+const BULLET =
+  /^- `[A-Za-z_$][\w$.]*` \((.+?)\)(?:, (?:required|optional|default `[^`]+`|required inside the object|required by the signature))?(?:\.(?: .*)?|:)$/;
+
+/** The deepest parenthesis nesting in `text`, the bullet's own `(type)` counting as one. */
+function depth(text: string): number {
+  let d = 0;
+  let max = 0;
+  for (const c of text) {
+    if (c === "(") max = Math.max(max, ++d);
+    if (c === ")") d--;
+  }
+  return max;
+}
+
+/** The `(type)` of a parameter bullet: from the first ` (` to its matching `)`. */
+function typePart(bullet: string): string {
+  const start = bullet.indexOf(" (");
+  let d = 0;
+  for (let i = start + 1; i < bullet.length; i++) {
+    if (bullet[i] === "(") d++;
+    if (bullet[i] === ")" && --d === 0) return bullet.slice(start + 1, i + 1);
+  }
+  return bullet.slice(start + 1);
+}
+
+describe("docs site gates", () => {
+  test("every page starts with its # title", () => {
+    const untitled = docsPages
+      .filter(([, text]) => !text.startsWith("# "))
+      .map(([path]) => repoPath(path));
+    expect(untitled).toEqual([]);
+  });
+
+  test("every page's first paragraph is prose", () => {
+    const bad: string[] = [];
+    for (const [path, text] of docsPages) {
+      const lines = text.split("\n").slice(1);
+      const first = lines.find((l) => l.trim() !== "") ?? "";
+      if (/^(\s*[-*+] |\s*\d+\. |\||```|#|<|>)/.test(first)) {
+        bad.push(`${repoPath(path)}: ${first.slice(0, 40)}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  test("an entry heading is a single code span, and no two headings on a page share a slug", () => {
+    const bad: string[] = [];
+    for (const [path, text] of docsPages) {
+      const seen = new Set<string>();
+      for (const h of headings(text)) {
+        if (h.text.includes("`") && !/^`[^`]+`$/.test(h.text)) {
+          bad.push(`${repoPath(path)}: heading "${h.text}"`);
+        }
+        const s = slug(h.text);
+        if (seen.has(s)) bad.push(`${repoPath(path)}: slug "${s}" repeats`);
+        seen.add(s);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  test("every parameter bullet names one field in an accepted form", () => {
+    let checked = 0;
+    const bad: string[] = [];
+    for (const [path, text] of docsPages) {
+      for (const bullet of parameterBullets(text)) {
+        checked++;
+        if (!BULLET.test(bullet)) {
+          bad.push(`${repoPath(path)}: ${bullet.slice(0, 80)}`);
+        } else if (depth(typePart(bullet)) > 2) {
+          bad.push(`${repoPath(path)}: nested type in ${bullet.slice(0, 80)}`);
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    expect(bad).toEqual([]);
+  });
+
+  test("every relative link names an existing page, and an anchor an entry, never a title", () => {
+    let checked = 0;
+    const broken: string[] = [];
+    const slugsByPage = new Map(
+      Object.entries(pages).map(([path, text]) => [path, targets(text)]),
+    );
+    for (const [path, text] of Object.entries(pages)) {
+      const linkText = prose(text).replace(/`[^`\n]*`/g, "``");
+      for (const m of linkText.matchAll(/\]\(([^)\s]*)\)/g)) {
+        const href = m[1] as string;
+        if (/^[a-z]+:/.test(href)) continue;
+        const [target = "", anchor] = href.split("#");
+        if (target !== "" && !target.endsWith(".md")) continue;
+        checked++;
+        const page = target === "" ? path : resolveLink(path, target);
+        const slugs = slugsByPage.get(page);
+        if (slugs === undefined) {
+          broken.push(`${repoPath(path)}: no page ${target}`);
+        } else if (anchor !== undefined && !slugs.has(anchor)) {
+          broken.push(`${repoPath(path)}: no entry #${anchor} in ${href}`);
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    expect(broken).toEqual([]);
+  });
+
+  test("docs/README.md lists every page once, top-level pages before the sections after Get started", () => {
+    const index = pages["../../docs/README.md"] as string;
+    const listed = [...prose(index).matchAll(/\]\(([\w./-]+\.md)\)/g)].map(
+      (m) => m[1] as string,
+    );
+    const all = docsPages
+      .map(([path]) => repoPath(path).slice("docs/".length))
+      .filter((p) => p !== "README.md" && !p.startsWith("brand/"));
+    expect([...listed].sort()).toEqual([...all].sort());
+    expect(new Set(listed).size).toBe(listed.length);
+    const firstSection = listed.findIndex(
+      (p) => p.includes("/") && !p.startsWith("get-started/"),
+    );
+    const lastTopLevel = listed.reduce(
+      (last, p, i) => (p.includes("/") ? last : i),
+      -1,
+    );
+    expect(firstSection).toBeGreaterThan(lastTopLevel);
+  });
+
+  test("CHANGELOG.md starts with # Changelog", () => {
+    expect(changelog?.startsWith("# Changelog\n")).toBe(true);
+  });
+});
+
+/**
+ * AWS KMS is called supported only after its live test (spec, Constraints).
+ * Until then every page that states its status says this, and none says
+ * otherwise. When the live test passes, this test changes with the pages.
+ */
+const KMS_STATUS = "experimental until its live test has passed";
+
+describe("the AWS KMS keyring's status", () => {
+  test("the README, AWS KMS, Verified live and the changelog state it", () => {
+    const texts = {
+      "README.md": pages["../../README.md"],
+      "docs/aws-kms.md": pages["../../docs/aws-kms.md"],
+      "docs/verified-live.md": pages["../../docs/verified-live.md"],
+      "CHANGELOG.md": changelog,
+    };
+    const missing = Object.entries(texts)
+      .filter(([, text]) => !(text ?? "").toLowerCase().includes(KMS_STATUS))
+      .map(([name]) => name);
+    expect(missing).toEqual([]);
+  });
+
+  test("Verified live says the live test has not run yet", () => {
+    expect(pages["../../docs/verified-live.md"] ?? "").toMatch(
+      /has not run yet/,
+    );
+  });
+
+  test("no sentence calls the AWS KMS keyring supported", () => {
+    const claim =
+      /\b(aws kms|kms keyrings?|kms)\b[^.]*\b(is|are|now) supported\b/i;
+    const found: string[] = [];
+    for (const [path, text] of [
+      ...Object.entries(pages),
+      ["../../CHANGELOG.md", changelog ?? ""] as const,
+    ]) {
+      for (const sentence of prose(text).split(/(?<=\.)\s+/)) {
+        if (claim.test(sentence)) found.push(`${repoPath(path)}: ${sentence}`);
+      }
+    }
+    expect(found).toEqual([]);
+  });
+});

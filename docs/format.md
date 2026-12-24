@@ -31,6 +31,7 @@ A value moved to another name, group or tenant, or a wrapped DEK moved to anothe
 
 **AWS KMS keyrings.** The wrapped DEK is the ciphertext blob KMS returns from `GenerateDataKey` or `Encrypt`, stored as base64, and the group stores the key ARN that KMS answered with. Unwrapping calls `Decrypt` with `KeyId` pinned to that ARN. Every call carries this encryption context:
 
+<!-- sample: condensed -->
 ```ts
 {
   "cs:keyring": keyring,
