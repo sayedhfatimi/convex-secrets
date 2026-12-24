@@ -85,10 +85,6 @@ type RunMutationCtx = MutationCtx | ActionCtx;
 /** An action's ctx only (a query or mutation ctx has no `runAction`). */
 type RunActionCtx = ActionCtx;
 
-const notImplemented = (): never => {
-  throw new Error("not implemented");
-};
-
 const asQuery = (ctx: RunQueryCtx) => ctx as QueryCtx;
 const asMutation = (ctx: RunMutationCtx) => ctx as MutationCtx;
 /** An action's ctx, or null for a query's or mutation's (no `runAction`). */
@@ -333,24 +329,39 @@ export class Secrets {
     );
   }
 
-  /** Events, newest first. */
-  events(
-    _ctx: RunQueryCtx,
-    _args: {
+  /**
+   * Events (changes, releases, checks; never values), newest first: all, a
+   * tenant's, or a group's (without `tenant`, the single-tenant group of that
+   * name). `limit` is 1 to 200, default 50; `cursor` continues a page.
+   */
+  async events(
+    ctx: RunQueryCtx,
+    args: {
       cursor?: string;
       limit?: number;
       tenant?: Tenant;
       group?: GroupName;
-    },
+    } = {},
   ): Promise<EventsPage> {
-    return notImplemented();
+    return await call(() =>
+      asQuery(ctx).runQuery(this.component.events.events, {
+        ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
+        ...(args.limit === undefined ? {} : { limit: args.limit }),
+        ...tenantOf(args),
+        ...(args.group === undefined ? {} : { group: args.group }),
+      }),
+    );
   }
 
   /** Deletes events older than `before`, at most 500 a call; `more` when some remain. */
-  pruneEvents(
-    _ctx: RunMutationCtx,
-    _args: { before: number },
+  async pruneEvents(
+    ctx: RunMutationCtx,
+    args: { before: number },
   ): Promise<{ deleted: number; more: boolean }> {
-    return notImplemented();
+    return await call(() =>
+      asMutation(ctx).runMutation(this.component.events.pruneEvents, {
+        before: args.before,
+      }),
+    );
   }
 }
