@@ -191,6 +191,24 @@ function asIntegrity(e: unknown, b: KekBinding): never {
   throw e;
 }
 
+/** A data key handed to `wrap` must be 32 bytes. */
+function checkDek(dek: Uint8Array, b: KekBinding): void {
+  if (dek.length !== DEK_BYTES) {
+    throw new SecretsError(
+      "invalid_argument",
+      `a data key is ${DEK_BYTES} bytes`,
+      fieldsOf(b),
+    );
+  }
+}
+
+/** Whether two key ARNs share a region and account (so ReEncrypt can move between them). */
+function sameHome(a: string, b: string): boolean {
+  const x = parseKeyArn(a);
+  const y = parseKeyArn(b);
+  return x.region === y.region && x.account === y.account;
+}
+
 /** The KMS provider; `opts` are for tests and the fake KMS. */
 export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
   const call = (
@@ -208,6 +226,77 @@ export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
       ...(opts.random === undefined ? {} : { random: opts.random }),
       ...(secrets === undefined ? {} : { secrets }),
     });
+
+  /** Wraps `dek` under `target` with KMS Encrypt. */
+  async function encrypt(
+    pc: ProviderContext,
+    b: KekBinding,
+    creds: AwsKeys,
+    target: string,
+    dek: Uint8Array,
+  ): Promise<WrappedDek> {
+    const decl = kmsDecl(pc, b);
+    const plaintext = toBase64(dek);
+    const reply = await call(
+      pc,
+      b,
+      creds,
+      target,
+      "Encrypt",
+      {
+        KeyId: target,
+        Plaintext: plaintext,
+        EncryptionContext: encryptionContext(b, decl),
+      },
+      [plaintext],
+    );
+    return {
+      wrappedDek: blobOf(reply, "CiphertextBlob", "Encrypt", b),
+      kek: { kind: "aws-kms", keyArn: keyArnOf(reply, "Encrypt", b) },
+    };
+  }
+
+  /** The DEK, by Decrypt pinned to the stored ARN. */
+  async function decrypt(
+    pc: ProviderContext,
+    b: KekBinding,
+    w: WrappedDek,
+  ): Promise<Uint8Array> {
+    const decl = kmsDecl(pc, b);
+    const arn = storedArn(w, b);
+    // Always the stored ARN: a `keyArn` from the credentials is for new
+    // wraps only.
+    const creds = await askCredentials(pc, b, "unwrap", arn);
+    const reply = await call(pc, b, creds, arn, "Decrypt", {
+      CiphertextBlob: w.wrappedDek,
+      EncryptionContext: encryptionContext(b, decl),
+      KeyId: arn,
+    }).catch((e: unknown) => asIntegrity(e, b));
+    return dekOf(reply, "Decrypt", b);
+  }
+
+  /** Moves `w` from `source` to `dest` (one region and account) by ReEncrypt. */
+  async function reEncrypt(
+    pc: ProviderContext,
+    b: KekBinding,
+    creds: AwsKeys,
+    w: WrappedDek,
+    source: string,
+    dest: string,
+  ): Promise<WrappedDek> {
+    const context = encryptionContext(b, kmsDecl(pc, b));
+    const reply = await call(pc, b, creds, source, "ReEncrypt", {
+      CiphertextBlob: w.wrappedDek,
+      SourceKeyId: source,
+      SourceEncryptionContext: context,
+      DestinationKeyId: dest,
+      DestinationEncryptionContext: context,
+    }).catch((e: unknown) => asIntegrity(e, b));
+    return {
+      wrappedDek: blobOf(reply, "CiphertextBlob", "ReEncrypt", b),
+      kek: { kind: "aws-kms", keyArn: keyArnOf(reply, "ReEncrypt", b) },
+    };
+  }
 
   return {
     inTransaction: false,
@@ -233,80 +322,56 @@ export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
 
     async wrap(pc, b, dek) {
       const decl = kmsDecl(pc, b);
-      if (dek.length !== DEK_BYTES) {
-        throw new SecretsError(
-          "invalid_argument",
-          `a data key is ${DEK_BYTES} bytes`,
-          fieldsOf(b),
-        );
-      }
+      checkDek(dek, b);
       const creds = await askCredentials(pc, b, "wrap", decl.keyId);
-      const target = creds.keyArn ?? decl.keyId;
-      const plaintext = toBase64(dek);
-      const reply = await call(
-        pc,
-        b,
-        creds,
-        target,
-        "Encrypt",
-        {
-          KeyId: target,
-          Plaintext: plaintext,
-          EncryptionContext: encryptionContext(b, decl),
-        },
-        [plaintext],
-      );
-      return {
-        wrappedDek: blobOf(reply, "CiphertextBlob", "Encrypt", b),
-        kek: { kind: "aws-kms", keyArn: keyArnOf(reply, "Encrypt", b) },
-      };
+      return await encrypt(pc, b, creds, creds.keyArn ?? decl.keyId, dek);
     },
 
-    async unwrap(pc, b, w) {
-      const decl = kmsDecl(pc, b);
-      const arn = storedArn(w, b);
-      // Always the stored ARN: a `keyArn` from the credentials is for new
-      // wraps only.
-      const creds = await askCredentials(pc, b, "unwrap", arn);
-      const reply = await call(pc, b, creds, arn, "Decrypt", {
-        CiphertextBlob: w.wrappedDek,
-        EncryptionContext: encryptionContext(b, decl),
-        KeyId: arn,
-      }).catch((e: unknown) => asIntegrity(e, b));
-      return dekOf(reply, "Decrypt", b);
-    },
+    unwrap: decrypt,
 
     async rewrap(pc, b, w, targetKeyArn) {
-      const decl = kmsDecl(pc, b);
+      kmsDecl(pc, b);
       const source = storedArn(w, b);
-      const sameHome = (dest: string) => {
-        const s = parseKeyArn(source);
-        const d = parseKeyArn(dest);
-        if (s.region !== d.region || s.account !== d.account) {
-          throw new SecretsError(
-            "invalid_argument",
-            `ReEncrypt needs the source and destination keys in one region and account; re-wrap group "${b.group}" by unwrapping and wrapping instead`,
-            fieldsOf(b),
-          );
-        }
-      };
       // The destination is decided by the credentials (a tenant's own key)
       // before the region and account are compared; still before any KMS call.
       const creds = await askCredentials(pc, b, "rewrap", targetKeyArn);
       const dest = creds.keyArn ?? targetKeyArn;
-      sameHome(dest);
-      const context = encryptionContext(b, decl);
-      const reply = await call(pc, b, creds, source, "ReEncrypt", {
-        CiphertextBlob: w.wrappedDek,
-        SourceKeyId: source,
-        SourceEncryptionContext: context,
-        DestinationKeyId: dest,
-        DestinationEncryptionContext: context,
-      }).catch((e: unknown) => asIntegrity(e, b));
-      return {
-        wrappedDek: blobOf(reply, "CiphertextBlob", "ReEncrypt", b),
-        kek: { kind: "aws-kms", keyArn: keyArnOf(reply, "ReEncrypt", b) },
-      };
+      if (!sameHome(source, dest)) {
+        throw new SecretsError(
+          "invalid_argument",
+          `ReEncrypt needs the source and destination keys in one region and account; re-wrap group "${b.group}" by unwrapping and wrapping instead`,
+          fieldsOf(b),
+        );
+      }
+      return await reEncrypt(pc, b, creds, w, source, dest);
+    },
+
+    /**
+     * KEK rotation: the target is the key the credentials name for the
+     * tenant with purpose `rewrap`, else the keyring's `keyId`. A group
+     * already under it is left alone; one whose key shares the target's
+     * region and account is moved by ReEncrypt (the DEK never leaves KMS);
+     * any other by Decrypt under its stored key and Encrypt of the same DEK
+     * under the target, each with its own credentials.
+     */
+    async rekey(pc, b, w) {
+      const decl = kmsDecl(pc, b);
+      const source = storedArn(w, b);
+      const creds = await askCredentials(pc, b, "rewrap", decl.keyId);
+      const target = creds.keyArn ?? decl.keyId;
+      if (target === source) return null;
+      if (sameHome(source, target)) {
+        return await reEncrypt(pc, b, creds, w, source, target);
+      }
+      const dek = await decrypt(pc, b, w);
+      try {
+        const wrapCreds = await askCredentials(pc, b, "wrap", target);
+        // The target was chosen above: a key the wrap answer names is not
+        // asked for twice.
+        return await encrypt(pc, b, wrapCreds, target, dek);
+      } finally {
+        dek.fill(0);
+      }
     },
 
     /** Built by Task 10 (credentials, DescribeKey, round trip, latency, causes). */

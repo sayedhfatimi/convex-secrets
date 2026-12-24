@@ -1,0 +1,847 @@
+/// <reference types="vite/client" />
+import type { GenericMutationCtx } from "convex/server";
+import { convexTest } from "convex-test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { script, TEST_KEY_ID, TEST_SECRET } from "../../test/app/script.js";
+import {
+  credentialsAction,
+  credentialsQuery,
+  testApp,
+} from "../../test/app.js";
+import { buildConfig } from "../client/config.js";
+import { Secrets } from "../client/index.js";
+import { fromBase64, toBase64 } from "../crypto/bytes.js";
+import { wrapDek } from "../crypto/envelope.js";
+import { openSealed } from "../envelope.js";
+import { createKmsProvider } from "../providers/aws-kms/index.js";
+import { envProvider } from "../providers/env/index.js";
+import {
+  createFakeKms,
+  type FakeKms,
+  fakeKmsProvider,
+} from "../providers/fake-kms.js";
+import { registerProvider, resetProviders } from "../providers/registry.js";
+import { fromConvexError } from "../shared/convexErrors.js";
+import type { KeyringDecl } from "../shared/convexTypes.js";
+import { SecretsError } from "../shared/errors.js";
+import { MAX_UNAVAILABLE_LISTED, ROTATION_PAGE } from "../shared/types.js";
+import { api } from "./_generated/api.js";
+import schema from "./schema.js";
+
+const componentModules = import.meta.glob("./**/*.ts");
+
+/**
+ * KEK rotation (a paged job on the scheduler), DEK rotation and moves
+ * between keyrings, through the client in the test app.
+ */
+
+const ARN =
+  "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+const NEXT_ARN =
+  "arn:aws:kms:us-east-1:111122223333:key/0987dcba-09fe-87dc-65ba-ab0987654321";
+const TENANT_ARN =
+  "arn:aws:kms:us-east-1:111122223333:key/mrk-0123456789abcdef0123456789abcdef";
+const WEST_ARN =
+  "arn:aws:kms:us-west-2:111122223333:key/5555aaaa-55aa-55aa-55aa-5555aaaa5555";
+
+const ref = { tenant: "t1", group: "user:abc" };
+
+/** Env KEKs by keyring and version, as `SECRETS_KEKS` holds them. */
+const KEKS = {
+  v1: crypto.getRandomValues(new Uint8Array(32)),
+  v2: crypto.getRandomValues(new Uint8Array(32)),
+  v3: crypto.getRandomValues(new Uint8Array(32)),
+};
+const keks = (...versions: (1 | 2 | 3)[]) =>
+  versions.map((v) => `app:${v}:${toBase64(KEKS[`v${v}`])}`).join(",");
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubEnv("SECRETS_KEKS", keks(1));
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  resetProviders();
+});
+
+const kms = (
+  keyId: string,
+  credentials: Extract<KeyringDecl, { kek: "aws-kms" }>["credentials"] = {
+    query: credentialsQuery,
+  },
+  releasable = false,
+): KeyringDecl => ({ kek: "aws-kms", keyId, credentials, releasable });
+
+type App = ReturnType<typeof testApp>;
+
+/** A client: env keyring `app` (releasable), KMS keyrings `vault` (`keyId`) and `jobs`. */
+const client = (component: App["component"], keyId = ARN, jobsKey = ARN) =>
+  new Secrets(component, {
+    keyrings: {
+      app: { kek: "env", releasable: true },
+      vault: kms(keyId, { query: credentialsQuery }, true),
+      jobs: kms(jobsKey, { action: credentialsAction }),
+    },
+  });
+
+function setup() {
+  const app = testApp();
+  const fake = createFakeKms({ keys: [ARN, NEXT_ARN, TENANT_ARN, WEST_ARN] });
+  install(fake);
+  return { ...app, fake, secrets: client(app.component) };
+}
+
+function install(fake: FakeKms): void {
+  registerProvider("aws-kms", fakeKmsProvider(fake, { random: () => 0 }));
+}
+
+/** Runs every scheduled function (the rotation pages) to the end. */
+async function runJobs(t: App["t"]): Promise<void> {
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+}
+
+async function outcome(p: Promise<unknown>) {
+  try {
+    await p;
+    return { code: "ok", message: "" };
+  } catch (e) {
+    if (!(e instanceof SecretsError)) throw e;
+    return {
+      code: e.code,
+      message: e.message,
+      ...(e.keyring === undefined ? {} : { keyring: e.keyring }),
+    };
+  }
+}
+
+type GroupRow = {
+  _id: string;
+  tenant?: string;
+  group: string;
+  keyring: string;
+  dekVersion: number;
+  revision: number;
+  wrappedDek: string;
+  kek: { kind: string; version?: number; keyArn?: string };
+};
+
+const inComponent = <T>(
+  t: App["t"],
+  fn: (ctx: GenericMutationCtx<never>) => Promise<T>,
+) =>
+  (
+    t as unknown as {
+      runInComponent: (
+        path: string,
+        fn: (ctx: GenericMutationCtx<never>) => Promise<T>,
+      ) => Promise<T>;
+    }
+  ).runInComponent("secrets", fn);
+
+/** Every row of the component's tables. */
+async function tables(t: App["t"]) {
+  return await inComponent(t, async (ctx) => {
+    const db = ctx.db as unknown as {
+      query: (table: string) => { collect: () => Promise<unknown[]> };
+    };
+    return {
+      groups: (await db.query("groups").collect()) as GroupRow[],
+      secrets: (await db.query("secrets").collect()) as {
+        name: string;
+        ciphertext: string;
+      }[],
+      events: (await db.query("events").collect()) as {
+        kind: string;
+        tenant?: string;
+        group?: string;
+        keyring?: string;
+      }[],
+      jobs: await db.query("jobs").collect(),
+    };
+  });
+}
+
+const groupOf = async (t: App["t"], tenant: string | undefined, g: string) =>
+  (await tables(t)).groups.find((r) => r.tenant === tenant && r.group === g);
+
+/**
+ * Inserts `n` empty groups of env keyring `app` wrapped under KEK version
+ * `version`, straight into the table (no action a group).
+ */
+async function seed(
+  t: App["t"],
+  n: number,
+  version: 1 | 2 | 3,
+  prefix = "g",
+): Promise<void> {
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < n; i++) {
+    const group = `${prefix}-${String(i).padStart(4, "0")}`;
+    const dek = crypto.getRandomValues(new Uint8Array(32));
+    const b = { group, keyring: "app" };
+    rows.push({
+      group,
+      keyring: "app",
+      dekVersion: 1,
+      revision: 0,
+      secretCount: 0,
+      wrappedDek: await wrapDek(KEKS[`v${version}`], b, version, dek),
+      kek: { kind: "env" as const, version },
+      createdAt: 0,
+      updatedAt: 0,
+    });
+  }
+  await inComponent(t, async (ctx) => {
+    const db = ctx.db as unknown as {
+      insert: (table: string, row: unknown) => Promise<unknown>;
+    };
+    for (const row of rows) await db.insert("groups", row);
+  });
+}
+
+const ops = (fake: FakeKms) => fake.calls.map((c) => [c.op, c.keyId]);
+
+describe("KEK rotation", () => {
+  test("kek rotation keeps the dek", async () => {
+    const { t, secrets, inAction, inMutation, inQuery } = setup();
+    await inAction(async (ctx) => {
+      await secrets.put(ctx, {
+        ...ref,
+        name: "a",
+        value: "v-a",
+        keyring: "app",
+      });
+      await secrets.put(ctx, { ...ref, name: "b", value: "v-b" });
+    });
+    const released = await inAction((ctx) =>
+      secrets.releaseKey(ctx, { ...ref, purpose: "worker" }),
+    );
+    const before = await groupOf(t, ref.tenant, ref.group);
+    vi.stubEnv("SECRETS_KEKS", keks(1, 2));
+    const { jobId } = await inMutation((ctx) =>
+      secrets.rotateKek(ctx, { keyring: "app" }),
+    );
+    await runJobs(t);
+    const after = await groupOf(t, ref.tenant, ref.group);
+    expect(after?.kek).toEqual({ kind: "env", version: 2 });
+    expect(after?.wrappedDek).not.toBe(before?.wrappedDek);
+    // The DEK and the values are unchanged: the released key still opens.
+    expect(after?.dekVersion).toBe(1);
+    const sealed = await inQuery((ctx) => secrets.sealed(ctx, ref));
+    if (sealed === null) throw new Error("sealed");
+    expect(await openSealed(released, sealed)).toEqual({ a: "v-a", b: "v-b" });
+    // Readable without version 1 now.
+    vi.stubEnv("SECRETS_KEKS", keks(2));
+    expect(
+      await inQuery((ctx) => secrets.getOrThrow(ctx, { ...ref, name: "a" })),
+    ).toBe("v-a");
+    expect(
+      (await tables(t)).events.filter((e) => e.kind === "kek_rotated"),
+    ).toEqual([expect.objectContaining({ ...ref, keyring: "app" })]);
+    expect(await inQuery((ctx) => secrets.job(ctx, { jobId }))).toMatchObject({
+      id: jobId,
+      kind: "rotateKek",
+      keyring: "app",
+      done: 1,
+      unavailableCount: 0,
+      finished: true,
+    });
+  });
+
+  test("rotation pages over 250 groups", async () => {
+    const { t, secrets, inMutation, inQuery } = setup();
+    await seed(t, 250, 1);
+    vi.stubEnv("SECRETS_KEKS", keks(1, 2));
+    const { jobId } = await inMutation((ctx) =>
+      secrets.rotateKek(ctx, { keyring: "app" }),
+    );
+    await runJobs(t);
+    const { groups, events, jobs } = await tables(t);
+    expect(groups).toHaveLength(250);
+    expect(groups.every((g) => g.kek.version === 2)).toBe(true);
+    expect(events.filter((e) => e.kind === "kek_rotated")).toHaveLength(250);
+    expect(jobs).toHaveLength(1);
+    const job = await inQuery((ctx) => secrets.job(ctx, { jobId }));
+    expect(job).toMatchObject({ done: 250, finished: true });
+    expect(job?.finishedAt).toEqual(expect.any(Number));
+    expect(ROTATION_PAGE).toBe(100);
+    // Every group opens under version 2 alone.
+    vi.stubEnv("SECRETS_KEKS", keks(2));
+    for (const g of [groups[0], groups[149], groups[249]]) {
+      const dek = await envProvider.unwrap(
+        {
+          keyring: "app",
+          decl: { kek: "env" },
+          now: Date.now,
+          sleep: async () => {},
+          keks: () => keks(2),
+        },
+        { group: g?.group as string, keyring: "app" },
+        {
+          wrappedDek: g?.wrappedDek as string,
+          kek: { kind: "env", version: 2 },
+        },
+      );
+      expect(dek).toHaveLength(32);
+    }
+  });
+
+  test("rotation lists groups whose version is missing", async () => {
+    const { t, secrets, inMutation, inQuery } = setup();
+    // 60 groups under version 1, which goes away; 5 under version 2.
+    await seed(t, 60, 1, "lost");
+    await seed(t, 5, 2, "kept");
+    vi.stubEnv("SECRETS_KEKS", keks(2, 3));
+    const { jobId } = await inMutation((ctx) =>
+      secrets.rotateKek(ctx, { keyring: "app" }),
+    );
+    await runJobs(t);
+    const job = await inQuery((ctx) => secrets.job(ctx, { jobId }));
+    expect(job?.finished).toBe(true);
+    expect(job?.error).toBeUndefined();
+    expect(job?.done).toBe(5);
+    // Listed, never skipped silently: the first 50, and all counted.
+    expect(job?.unavailableCount).toBe(60);
+    expect(job?.unavailable).toHaveLength(MAX_UNAVAILABLE_LISTED);
+    for (const u of job?.unavailable ?? []) {
+      expect(u.group).toMatch(/^lost-/);
+      expect(u.reason).toContain("key_unavailable");
+      expect(u.reason).toContain("version 1");
+    }
+    const { groups } = await tables(t);
+    expect(
+      groups.filter((g) => g.group.startsWith("lost")).map((g) => g.kek),
+    ).toEqual(Array(60).fill({ kind: "env", version: 1 }));
+    expect(
+      groups.filter((g) => g.group.startsWith("kept")).map((g) => g.kek),
+    ).toEqual(Array(5).fill({ kind: "env", version: 3 }));
+  });
+
+  test("kms rotation uses ReEncrypt to the new keyId", async () => {
+    const { t, fake, component, secrets, inAction, inMutation } = setup();
+    await inAction(async (ctx) => {
+      await secrets.put(ctx, {
+        ...ref,
+        name: "a",
+        value: "v1",
+        keyring: "vault",
+      });
+      await secrets.put(ctx, {
+        group: "shared",
+        name: "a",
+        value: "v2",
+        keyring: "vault",
+      });
+    });
+    const next = client(component, NEXT_ARN);
+    fake.calls.length = 0;
+    script.calls = [];
+    await inMutation((ctx) => next.rotateKek(ctx, { keyring: "vault" }));
+    await runJobs(t);
+    // One ReEncrypt a group, to the new key: the DEK never left KMS.
+    expect(ops(fake)).toEqual([
+      ["ReEncrypt", NEXT_ARN],
+      ["ReEncrypt", NEXT_ARN],
+    ]);
+    expect(script.calls.map((c) => [c.purpose, c.keyArn])).toEqual([
+      ["rewrap", NEXT_ARN],
+      ["rewrap", NEXT_ARN],
+    ]);
+    const { groups } = await tables(t);
+    expect(groups.map((g) => g.kek.keyArn)).toEqual([NEXT_ARN, NEXT_ARN]);
+    // Read by the new stored ARN; the old key can go.
+    fake.disableKey(ARN);
+    fake.calls.length = 0;
+    expect(
+      await inAction(async (ctx) => [
+        await next.getOrThrow(ctx, { ...ref, name: "a" }),
+        await next.getOrThrow(ctx, { group: "shared", name: "a" }),
+      ]),
+    ).toEqual(["v1", "v2"]);
+    expect(ops(fake)).toEqual([
+      ["Decrypt", NEXT_ARN],
+      ["Decrypt", NEXT_ARN],
+    ]);
+    // A second rotation finds every group on target: no KMS call.
+    fake.calls.length = 0;
+    await inMutation((ctx) => next.rotateKek(ctx, { keyring: "vault" }));
+    await runJobs(t);
+    expect(fake.calls).toEqual([]);
+  });
+
+  test("cross-region rotation uses decrypt and encrypt", async () => {
+    const { t, fake, component, secrets, inAction, inMutation } = setup();
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v1", keyring: "vault" }),
+    );
+    const released = await inAction((ctx) =>
+      secrets.releaseKey(ctx, { ...ref, purpose: "worker" }),
+    );
+    const west = client(component, WEST_ARN);
+    fake.calls.length = 0;
+    script.calls = [];
+    await inMutation((ctx) => west.rotateKek(ctx, { keyring: "vault" }));
+    await runJobs(t);
+    expect(ops(fake)).toEqual([
+      ["Decrypt", ARN],
+      ["Encrypt", WEST_ARN],
+    ]);
+    // Each call with its own credentials: unwrap about the source key,
+    // wrap about the target.
+    expect(script.calls.map((c) => [c.purpose, c.keyArn])).toEqual([
+      ["rewrap", WEST_ARN],
+      ["unwrap", ARN],
+      ["wrap", WEST_ARN],
+    ]);
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek.keyArn).toBe(
+      WEST_ARN,
+    );
+    // The same DEK: the released key opens, and the value reads.
+    const read = await inAction(async (ctx) => ({
+      value: await west.getOrThrow(ctx, { ...ref, name: "a" }),
+      sealed: await west.sealed(ctx, ref),
+    }));
+    expect(read.value).toBe("v1");
+    if (read.sealed === null) throw new Error("sealed");
+    expect(await openSealed(released, read.sealed)).toEqual({ a: "v1" });
+  });
+
+  test("rotateKek keeps per-tenant keys", async () => {
+    const { t, fake, component, secrets, inAction, inMutation } = setup();
+    script.respond = (call) => ({
+      accessKeyId: TEST_KEY_ID,
+      secretAccessKey: TEST_SECRET,
+      ...(call.tenant === "t1" ? { keyArn: TENANT_ARN } : {}),
+    });
+    await inAction(async (ctx) => {
+      await secrets.put(ctx, {
+        ...ref,
+        name: "a",
+        value: "own",
+        keyring: "vault",
+      });
+      await secrets.put(ctx, {
+        tenant: "t2",
+        group: ref.group,
+        name: "a",
+        value: "shared",
+        keyring: "vault",
+      });
+    });
+    expect((await groupOf(t, "t1", ref.group))?.kek.keyArn).toBe(TENANT_ARN);
+    const next = client(component, NEXT_ARN);
+    fake.calls.length = 0;
+    const { jobId } = await inMutation((ctx) =>
+      next.rotateKek(ctx, { keyring: "vault" }),
+    );
+    await runJobs(t);
+    // t1 stays on its own key (no KMS call); t2 moves to the new keyId.
+    expect(ops(fake)).toEqual([["ReEncrypt", NEXT_ARN]]);
+    expect((await groupOf(t, "t1", ref.group))?.kek.keyArn).toBe(TENANT_ARN);
+    expect((await groupOf(t, "t2", ref.group))?.kek.keyArn).toBe(NEXT_ARN);
+    expect(await inAction((ctx) => next.job(ctx, { jobId }))).toMatchObject({
+      done: 2,
+      unavailableCount: 0,
+      finished: true,
+    });
+    expect(
+      await inAction(async (ctx) => [
+        await next.getOrThrow(ctx, { ...ref, name: "a" }),
+        await next.getOrThrow(ctx, {
+          tenant: "t2",
+          group: ref.group,
+          name: "a",
+        }),
+      ]),
+    ).toEqual(["own", "shared"]);
+  });
+
+  test("a failed page can be resumed", async () => {
+    const { t, fake, component, secrets, inAction, inMutation, inQuery } =
+      setup();
+    await inAction(async (ctx) => {
+      for (const g of ["g1", "g2", "g3"]) {
+        await secrets.put(ctx, {
+          group: g,
+          name: "a",
+          value: g,
+          keyring: "vault",
+        });
+      }
+    });
+    // KMS answers ReEncrypt with an internal error while `down`.
+    let down = true;
+    registerProvider(
+      "aws-kms",
+      createKmsProvider({
+        random: () => 0,
+        fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const req = new Request(input, init);
+          if (
+            down &&
+            req.headers.get("x-amz-target") === "TrentService.ReEncrypt"
+          ) {
+            return new Response(
+              JSON.stringify({ __type: "KMSInternalException", message: "" }),
+              { status: 500 },
+            );
+          }
+          return fake.fetch(req);
+        }) as typeof fetch,
+      }),
+    );
+    const next = client(component, NEXT_ARN);
+    const first = await inMutation((ctx) =>
+      next.rotateKek(ctx, { keyring: "vault" }),
+    );
+    await runJobs(t);
+    const failed = await inQuery((ctx) => next.job(ctx, first));
+    expect(failed?.finished).toBe(false);
+    expect(failed?.error).toContain("kms_unavailable");
+    expect(failed?.done).toBe(0);
+    // A transient failure fails the page, not the groups.
+    expect(failed?.unavailableCount).toBe(0);
+    // The job's error names no credential.
+    const rows = JSON.stringify(await tables(t));
+    for (const secret of [TEST_SECRET, TEST_KEY_ID]) {
+      expect(rows).not.toContain(secret);
+    }
+    expect((await tables(t)).groups.map((g) => g.kek.keyArn)).toEqual([
+      ARN,
+      ARN,
+      ARN,
+    ]);
+
+    down = false;
+    const resumed = await inMutation((ctx) =>
+      next.rotateKek(ctx, { keyring: "vault" }),
+    );
+    expect(resumed.jobId).toBe(first.jobId);
+    expect((await inQuery((ctx) => next.job(ctx, first)))?.error).toBe(
+      undefined,
+    );
+    await runJobs(t);
+    expect(await inQuery((ctx) => next.job(ctx, first))).toMatchObject({
+      done: 3,
+      finished: true,
+      unavailableCount: 0,
+    });
+    const { groups, jobs } = await tables(t);
+    expect(groups.map((g) => g.kek.keyArn)).toEqual([
+      NEXT_ARN,
+      NEXT_ARN,
+      NEXT_ARN,
+    ]);
+    expect(jobs).toHaveLength(1);
+  });
+
+  test("a second rotateKek resumes the unfinished job", async () => {
+    const { t, secrets, inMutation } = setup();
+    await seed(t, 3, 1);
+    vi.stubEnv("SECRETS_KEKS", keks(1, 2));
+    const first = await inMutation((ctx) =>
+      secrets.rotateKek(ctx, { keyring: "app" }),
+    );
+    const second = await inMutation((ctx) =>
+      secrets.rotateKek(ctx, { keyring: "app" }),
+    );
+    expect(second.jobId).toBe(first.jobId);
+    await runJobs(t);
+    const { groups, events, jobs } = await tables(t);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ done: 3, finished: true });
+    // Each group re-wrapped once.
+    expect(events.filter((e) => e.kind === "kek_rotated")).toHaveLength(3);
+    expect(groups.every((g) => g.kek.version === 2)).toBe(true);
+    // A finished job isn't resumed: the next call starts another.
+    const third = await inMutation((ctx) =>
+      secrets.rotateKek(ctx, { keyring: "app" }),
+    );
+    expect(third.jobId).not.toBe(first.jobId);
+    await runJobs(t);
+    expect((await tables(t)).jobs).toHaveLength(2);
+    // An undeclared keyring is refused.
+    const undeclared = await inMutation((ctx) =>
+      outcome(secrets.rotateKek(ctx, { keyring: "nope" })),
+    );
+    expect(undeclared.code).toBe("invalid_argument");
+  });
+
+  test("job reports progress and finished", async () => {
+    const { t, secrets, inMutation, inQuery } = setup();
+    await seed(t, 150, 1);
+    vi.stubEnv("SECRETS_KEKS", keks(1, 2));
+    const { jobId } = await inMutation((ctx) =>
+      secrets.rotateKek(ctx, { keyring: "app" }),
+    );
+    const started = await inQuery((ctx) => secrets.job(ctx, { jobId }));
+    expect(started).toEqual({
+      id: jobId,
+      kind: "rotateKek",
+      keyring: "app",
+      done: 0,
+      unavailable: [],
+      unavailableCount: 0,
+      finished: false,
+      startedAt: expect.any(Number),
+    });
+    // One page.
+    vi.advanceTimersToNextTimer();
+    await t.finishInProgressScheduledFunctions();
+    expect(await inQuery((ctx) => secrets.job(ctx, { jobId }))).toMatchObject({
+      done: 100,
+      finished: false,
+    });
+    await runJobs(t);
+    const finished = await inQuery((ctx) => secrets.job(ctx, { jobId }));
+    expect(finished).toMatchObject({ done: 150, finished: true });
+    expect(finished?.finishedAt).toBeGreaterThanOrEqual(
+      finished?.startedAt ?? Number.POSITIVE_INFINITY,
+    );
+    // Each page was scheduled with the job id only: no config, no key.
+    const scheduled = await inComponent(t, async (ctx) => {
+      const system = ctx.db.system as unknown as {
+        query: (table: string) => {
+          collect: () => Promise<{ name: string; args: unknown[] }[]>;
+        };
+      };
+      return await system.query("_scheduled_functions").collect();
+    });
+    expect(scheduled.map((s) => [s.name, s.args])).toEqual(
+      Array(2).fill(["rotation:page", [{ jobId }]]),
+    );
+    // No such job: null, for garbage and for another table's id.
+    const groupId = (await tables(t)).groups[0]?._id as string;
+    expect(
+      await inQuery(async (ctx) => [
+        await secrets.job(ctx, { jobId: "nope" }),
+        await secrets.job(ctx, { jobId: groupId }),
+      ]),
+    ).toEqual([null, null]);
+  });
+});
+
+describe("DEK rotation", () => {
+  test("dek rotation changes dekVersion and old released key fails", async () => {
+    const { t, secrets, inAction, inQuery } = setup();
+    await inAction(async (ctx) => {
+      await secrets.put(ctx, {
+        ...ref,
+        name: "a",
+        value: "v-a",
+        keyring: "app",
+      });
+      await secrets.put(ctx, { ...ref, name: "b", value: "v-b" });
+    });
+    const old = await inAction((ctx) =>
+      secrets.releaseKey(ctx, { ...ref, purpose: "worker" }),
+    );
+    const before = await tables(t);
+    expect(await inAction((ctx) => secrets.rotateGroup(ctx, ref))).toEqual({
+      dekVersion: 2,
+    });
+    const after = await tables(t);
+    // Every ciphertext replaced, the values the same.
+    for (const s of after.secrets) {
+      expect(before.secrets.map((x) => x.ciphertext)).not.toContain(
+        s.ciphertext,
+      );
+    }
+    expect(
+      await inQuery(async (ctx) => [
+        await secrets.getOrThrow(ctx, { ...ref, name: "a" }),
+        await secrets.getOrThrow(ctx, { ...ref, name: "b" }),
+      ]),
+    ).toEqual(["v-a", "v-b"]);
+    const sealed = await inQuery((ctx) => secrets.sealed(ctx, ref));
+    if (sealed === null) throw new Error("sealed");
+    expect(sealed.dekVersion).toBe(2);
+    // The old key no longer opens: refused by version, and by the key itself.
+    const refused = async (k: typeof old) =>
+      await openSealed(k, sealed).then(
+        () => "ok",
+        (e: SecretsError) => e.code,
+      );
+    expect(await refused(old)).toBe("integrity");
+    expect(await refused({ ...old, dekVersion: 2 })).toBe("integrity");
+    const fresh = await inAction((ctx) =>
+      secrets.releaseKey(ctx, { ...ref, purpose: "worker" }),
+    );
+    expect(fresh.dekVersion).toBe(2);
+    expect(fromBase64(fresh.dek)).not.toEqual(fromBase64(old.dek));
+    expect(await openSealed(fresh, sealed)).toEqual({ a: "v-a", b: "v-b" });
+    expect(after.events.filter((e) => e.kind === "dek_rotated")).toEqual([
+      expect.objectContaining({ ...ref, keyring: "app" }),
+    ]);
+    // A missing group is not_found.
+    expect(
+      (
+        await inAction((ctx) =>
+          outcome(secrets.rotateGroup(ctx, { group: "x" })),
+        )
+      ).code,
+    ).toBe("not_found");
+  });
+
+  test("put during rotateGroup is never lost", async () => {
+    // The component on its own, so a provider hook can call its put
+    // mutation while the rotation's action is between its read and swap.
+    const t = convexTest(schema, componentModules);
+    const { config, hash } = await buildConfig({
+      keyrings: { app: { kek: "env" } },
+    });
+    const put = (name: string, value: string) =>
+      t.mutation(api.secrets.putMutation, { ...ref, name, value });
+    const rotate = () =>
+      t.action(api.rotation.rotateGroup, { config, hash, ...ref });
+    const read = (name: string) => t.query(api.secrets.get, { ...ref, name });
+    await t.action(api.secrets.putAction, {
+      config,
+      hash,
+      ...ref,
+      name: "a",
+      value: "v-a",
+      keyring: "app",
+    });
+    // A put lands between the rotation's read and its swap: the first new
+    // DEK is made after the read.
+    let generated = 0;
+    registerProvider("env", {
+      ...envProvider,
+      async generate(pc, b) {
+        generated++;
+        if (generated === 1) await put("b", "during");
+        return await envProvider.generate(pc, b);
+      },
+    });
+    expect(await rotate()).toEqual({ dekVersion: 2 });
+    // The swap saw the group changed, and the rotation read it again.
+    expect(generated).toBe(2);
+    expect(await read("a")).toMatchObject({ ok: true, value: "v-a" });
+    expect(await read("b")).toMatchObject({ ok: true, value: "during" });
+    const group = await t.run((ctx) => ctx.db.query("groups").first());
+    expect(group?.dekVersion).toBe(2);
+    expect(group?.secretCount).toBe(2);
+
+    // A group that changes on every attempt: refused after 3.
+    generated = 0;
+    registerProvider("env", {
+      ...envProvider,
+      async generate(pc, b) {
+        generated++;
+        await put("c", `n-${generated}`);
+        return await envProvider.generate(pc, b);
+      },
+    });
+    const busy = fromConvexError(
+      await rotate().then(
+        () => null,
+        (e: unknown) => e,
+      ),
+    );
+    if (!(busy instanceof SecretsError)) throw busy;
+    expect(busy.code).toBe("invalid_argument");
+    expect(busy.message).toContain("group changed during rotation");
+    expect(generated).toBe(3);
+    // Nothing swapped; every put kept, readable under the DEK it was sealed with.
+    expect(
+      (await t.run((ctx) => ctx.db.query("groups").first()))?.dekVersion,
+    ).toBe(2);
+    expect(await read("c")).toMatchObject({ ok: true, value: "n-3" });
+  });
+});
+
+describe("moving a group", () => {
+  test("move env to kms keeps values readable", async () => {
+    const { t, fake, secrets, inAction, inQuery } = setup();
+    await inAction(async (ctx) => {
+      await secrets.put(ctx, {
+        ...ref,
+        name: "a",
+        value: "v-a",
+        keyring: "app",
+      });
+      await secrets.put(ctx, { ...ref, name: "b", value: "v-b" });
+    });
+    const released = await inAction((ctx) =>
+      secrets.releaseKey(ctx, { ...ref, purpose: "worker" }),
+    );
+    const before = await tables(t);
+    fake.calls.length = 0;
+    await inAction((ctx) => secrets.moveGroup(ctx, { ...ref, to: "vault" }));
+    expect(ops(fake)).toEqual([["Encrypt", ARN]]);
+    expect(fake.calls[0]?.context).toEqual({
+      "cs:keyring": "vault",
+      "cs:group": ref.group,
+      "cs:tenant": ref.tenant,
+    });
+    const after = await tables(t);
+    const group = after.groups[0];
+    expect(group?.keyring).toBe("vault");
+    expect(group?.kek).toEqual({ kind: "aws-kms", keyArn: ARN });
+    expect(group?.dekVersion).toBe(1);
+    // The values untouched, and readable (now from an action only).
+    expect(after.secrets).toEqual(before.secrets);
+    expect(
+      await inAction(async (ctx) => [
+        await secrets.getOrThrow(ctx, { ...ref, name: "a" }),
+        await secrets.getOrThrow(ctx, { ...ref, name: "b" }),
+      ]),
+    ).toEqual(["v-a", "v-b"]);
+    expect(
+      (await inQuery((ctx) => outcome(secrets.get(ctx, { ...ref, name: "a" }))))
+        .code,
+    ).toBe("wrong_context");
+    // A key released before the move still opens.
+    const sealed = await inQuery((ctx) => secrets.sealed(ctx, ref));
+    if (sealed === null) throw new Error("sealed");
+    expect(await openSealed(released, sealed)).toEqual({ a: "v-a", b: "v-b" });
+    expect(after.events.filter((e) => e.kind === "group_moved")).toEqual([
+      expect.objectContaining({ ...ref, keyring: "vault" }),
+    ]);
+    // To the keyring it is under, or one not declared: refused.
+    const refused = await inAction(async (ctx) => [
+      await outcome(secrets.moveGroup(ctx, { ...ref, to: "vault" })),
+      await outcome(secrets.moveGroup(ctx, { ...ref, to: "nope" })),
+    ]);
+    expect(refused.map((r) => r.code)).toEqual([
+      "invalid_argument",
+      "invalid_argument",
+    ]);
+    expect((await tables(t)).groups[0]?.keyring).toBe("vault");
+  });
+
+  test("move between two kms keyrings uses each keyring's credentials", async () => {
+    const { t, fake, component, inAction } = setup();
+    const secrets = client(component, ARN, NEXT_ARN);
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+    );
+    fake.calls.length = 0;
+    script.calls = [];
+    await inAction((ctx) => secrets.moveGroup(ctx, { ...ref, to: "jobs" }));
+    // Unwrapped with vault's credentials (its query handle), wrapped with
+    // jobs' (its action handle) under jobs' key.
+    expect(
+      script.calls.map((c) => [c.keyring, c.purpose, c.keyArn, c.via]),
+    ).toEqual([
+      ["vault", "unwrap", ARN, "query"],
+      ["jobs", "wrap", NEXT_ARN, "action"],
+    ]);
+    expect(ops(fake)).toEqual([
+      ["Decrypt", ARN],
+      ["Encrypt", NEXT_ARN],
+    ]);
+    expect(fake.calls.map((c) => c.context?.["cs:keyring"])).toEqual([
+      "vault",
+      "jobs",
+    ]);
+    const group = await groupOf(t, ref.tenant, ref.group);
+    expect(group?.keyring).toBe("jobs");
+    expect(group?.kek).toEqual({ kind: "aws-kms", keyArn: NEXT_ARN });
+    expect(
+      await inAction((ctx) => secrets.getOrThrow(ctx, { ...ref, name: "a" })),
+    ).toBe("v-a");
+  });
+});

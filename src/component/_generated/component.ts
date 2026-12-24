@@ -61,6 +61,150 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
     queries: {
       ping: FunctionReference<"query", "internal", {}, string, Name>;
     };
+    release: {
+      releaseKey: FunctionReference<
+        "action",
+        "internal",
+        {
+          config: {
+            keyrings: Record<
+              string,
+              | { kek: "env"; releasable?: boolean }
+              | {
+                  context?: Record<string, string>;
+                  credentials: { handle: string; kind: "query" | "action" };
+                  kek: "aws-kms";
+                  keyId: string;
+                  releasable?: boolean;
+                }
+            >;
+            testEndpoints?: Record<string, string>;
+          };
+          group: string;
+          hash: string;
+          purpose: string;
+          tenant?: string;
+        },
+        { dek: string; dekVersion: number; formatVersion: 1 },
+        Name
+      >;
+      sealed: FunctionReference<
+        "query",
+        "internal",
+        { group: string; tenant?: string },
+        {
+          dekVersion: number;
+          formatVersion: 1;
+          group: string;
+          secrets: Array<{
+            ciphertext: string;
+            name: string;
+            updatedAt: number;
+          }>;
+          tenant?: string;
+        } | null,
+        Name
+      >;
+    };
+    rotation: {
+      job: FunctionReference<
+        "query",
+        "internal",
+        { jobId: string },
+        {
+          done: number;
+          error?: string;
+          finished: boolean;
+          finishedAt?: number;
+          id: string;
+          keyring: string;
+          kind: "rotateKek";
+          startedAt: number;
+          unavailable: Array<{
+            group: string;
+            reason: string;
+            tenant?: string;
+          }>;
+          unavailableCount: number;
+        } | null,
+        Name
+      >;
+      moveGroup: FunctionReference<
+        "action",
+        "internal",
+        {
+          config: {
+            keyrings: Record<
+              string,
+              | { kek: "env"; releasable?: boolean }
+              | {
+                  context?: Record<string, string>;
+                  credentials: { handle: string; kind: "query" | "action" };
+                  kek: "aws-kms";
+                  keyId: string;
+                  releasable?: boolean;
+                }
+            >;
+            testEndpoints?: Record<string, string>;
+          };
+          group: string;
+          hash: string;
+          tenant?: string;
+          to: string;
+        },
+        null,
+        Name
+      >;
+      rotateGroup: FunctionReference<
+        "action",
+        "internal",
+        {
+          config: {
+            keyrings: Record<
+              string,
+              | { kek: "env"; releasable?: boolean }
+              | {
+                  context?: Record<string, string>;
+                  credentials: { handle: string; kind: "query" | "action" };
+                  kek: "aws-kms";
+                  keyId: string;
+                  releasable?: boolean;
+                }
+            >;
+            testEndpoints?: Record<string, string>;
+          };
+          group: string;
+          hash: string;
+          tenant?: string;
+        },
+        { dekVersion: number },
+        Name
+      >;
+      rotateKek: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            keyrings: Record<
+              string,
+              | { kek: "env"; releasable?: boolean }
+              | {
+                  context?: Record<string, string>;
+                  credentials: { handle: string; kind: "query" | "action" };
+                  kek: "aws-kms";
+                  keyId: string;
+                  releasable?: boolean;
+                }
+            >;
+            testEndpoints?: Record<string, string>;
+          };
+          hash: string;
+          keyring: string;
+        },
+        { jobId: string },
+        Name
+      >;
+    };
     secrets: {
       delete: FunctionReference<
         "mutation",
