@@ -1,6 +1,8 @@
 /// <reference types="vite/client" />
+import { AsyncLocalStorage } from "node:async_hooks";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { Secrets } from "../../src/client/index.js";
 import {
   openSealed,
   type ReleasedKey,
@@ -23,6 +25,8 @@ const KEY_A =
 const ALICE = { subject: "alice", issuer: "https://auth.example.com" };
 const BOB = { subject: "bob", issuer: "https://auth.example.com" };
 const WORKER_URL = "https://worker.example.com/jobs";
+const OPENAI_URL = "https://api.openai.com/v1/models";
+const GITHUB_URL = "https://api.github.com/user";
 
 /** Random bytes as hex: throwaway credentials and values, made per test. */
 const hex = (n: number) =>
@@ -75,8 +79,56 @@ afterEach(() => {
   resetProviders();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+/**
+ * Runs code outside the function convex-test is running: a call made from
+ * inside one would be resolved in that function's component.
+ */
+const outside = AsyncLocalStorage.snapshot();
+
+/**
+ * Rotates alice's data key around the example's `releaseKey` calls (call 1
+ * runs, then the rotation; before call 2, another), as another request
+ * landing between the steps of a release would.
+ */
+function rotateDuringRelease(
+  t: ReturnType<typeof deploy>,
+  at: { afterFirst?: boolean; beforeSecond?: boolean },
+) {
+  const original = Secrets.prototype.releaseKey;
+  const rotate = () =>
+    outside(() => t.action(internal.usage.rotateUserKey, { userId: "alice" }));
+  let calls = 0;
+  vi.spyOn(Secrets.prototype, "releaseKey").mockImplementation(async function (
+    this: Secrets,
+    ...args
+  ) {
+    calls++;
+    if (calls === 2 && at.beforeSecond) await rotate();
+    const key = await original.apply(this, args);
+    if (calls === 1 && at.afterFirst) await rotate();
+    return key;
+  });
+}
+
+/** HMAC-SHA256 of `body` under `secret`, as hex: what a webhook sender attaches. */
+async function sign(secret: string, body: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await crypto.subtle.sign("HMAC", key, enc.encode(body));
+  return Array.from(new Uint8Array(mac), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
 
 /** The example deployed, with the component registered. */
 function deploy() {
@@ -104,8 +156,73 @@ describe("a user's API keys", () => {
     expect(used).toEqual({ ok: true });
     // The value reached the upstream call, and only there.
     expect(sent).toHaveLength(1);
+    expect(sent[0].url).toBe(OPENAI_URL);
     expect(sent[0].headers.get("authorization")).toBe(`Bearer ${key}`);
     expect(JSON.stringify([saved, used])).not.toContain(key);
+  });
+
+  test("each service's key goes only to that service's upstream", async () => {
+    const t = deploy();
+    const alice = t.withIdentity(ALICE);
+    const openai = apiKey();
+    const github = apiKey();
+    await alice.action(api.usage.saveApiKey, {
+      service: "openai",
+      apiKey: openai,
+    });
+    await alice.action(api.usage.saveApiKey, {
+      service: "github",
+      apiKey: github,
+    });
+    const sent = stubFetch();
+
+    await alice.action(api.usage.useApiKey, { service: "github" });
+    await alice.action(api.usage.useApiKey, { service: "openai" });
+
+    expect(sent.map((s) => [s.url, s.headers.get("authorization")])).toEqual([
+      [GITHUB_URL, `Bearer ${github}`],
+      [OPENAI_URL, `Bearer ${openai}`],
+    ]);
+  });
+
+  test("a service the app doesn't know is refused", async () => {
+    const t = deploy();
+    const alice = t.withIdentity(ALICE);
+    const unknown = { service: "evil" } as unknown as { service: "openai" };
+
+    await expect(
+      alice.action(api.usage.saveApiKey, { ...unknown, apiKey: apiKey() }),
+    ).rejects.toThrow(/evil/);
+    await expect(alice.action(api.usage.useApiKey, unknown)).rejects.toThrow(
+      /evil/,
+    );
+    expect(kms.calls).toEqual([]);
+  });
+
+  test("a key is trimmed, and one that isn't printable ASCII is refused", async () => {
+    const t = deploy();
+    const alice = t.withIdentity(ALICE);
+    const key = apiKey();
+    await alice.action(api.usage.saveApiKey, {
+      service: "openai",
+      apiKey: `  ${key}\n`,
+    });
+    const sent = stubFetch();
+    await alice.action(api.usage.useApiKey, { service: "openai" });
+    expect(sent[0].headers.get("authorization")).toBe(`Bearer ${key}`);
+
+    for (const bad of ["", "   ", `${key}\r\nx-injected: 1`, `${key}é`]) {
+      const refused = alice.action(api.usage.saveApiKey, {
+        service: "github",
+        apiKey: bad,
+      });
+      await expect(refused).rejects.toThrow(/printable ASCII/);
+      // The refusal never echoes the value.
+      await refused.catch((e: Error) => {
+        if (bad.trim() !== "") expect(e.message).not.toContain(key);
+      });
+    }
+    expect(await alice.query(api.usage.listApiKeys, {})).toHaveLength(1);
   });
 
   test("an upstream refusal comes back as ok: false", async () => {
@@ -256,26 +373,31 @@ describe("identity", () => {
     await expect(
       t.mutation(api.usage.deleteApiKey, { service: "openai" }),
     ).rejects.toThrow(refused);
-    await expect(t.mutation(api.usage.startWorker, {})).rejects.toThrow(
-      refused,
-    );
     expect(kms.calls).toEqual([]);
   });
 });
 
 describe("releasing a user's key to a worker", () => {
-  test("the worker gets the key and ciphertexts, and opens the values", async () => {
-    vi.useFakeTimers();
-    const t = deploy();
-    const alice = t.withIdentity(ALICE);
+  /** Alice with one saved key; returns its value. */
+  async function aliceWithKey(t: ReturnType<typeof deploy>) {
     const openai = apiKey();
-    await alice.action(api.usage.saveApiKey, {
+    await t.withIdentity(ALICE).action(api.usage.saveApiKey, {
       service: "openai",
       apiKey: openai,
     });
+    return openai;
+  }
+
+  test("the worker gets the key and ciphertexts, and opens the values", async () => {
+    vi.useFakeTimers();
+    const t = deploy();
+    const openai = await aliceWithKey(t);
     const sent = stubFetch();
 
-    expect(await alice.mutation(api.usage.startWorker, {})).toBeNull();
+    // The app's own authorised code starts it, for a user it vouches for.
+    expect(
+      await t.mutation(internal.usage.startWorker, { userId: "alice" }),
+    ).toBeNull();
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
     expect(sent).toHaveLength(1);
@@ -293,10 +415,7 @@ describe("releasing a user's key to a worker", () => {
 
   test("the release is recorded with its purpose", async () => {
     const t = deploy();
-    await t.withIdentity(ALICE).action(api.usage.saveApiKey, {
-      service: "openai",
-      apiKey: apiKey(),
-    });
+    await aliceWithKey(t);
     stubFetch();
 
     await t.action(internal.usage.dispatchToWorker, { userId: "alice" });
@@ -310,19 +429,122 @@ describe("releasing a user's key to a worker", () => {
     });
   });
 
+  test("a rotation between the release and the read is released again", async () => {
+    const t = deploy();
+    const openai = await aliceWithKey(t);
+    const sent = stubFetch();
+    rotateDuringRelease(t, { afterFirst: true });
+
+    await t.action(internal.usage.dispatchToWorker, { userId: "alice" });
+
+    expect(sent).toHaveLength(1);
+    const { key, sealed } = JSON.parse(sent[0].body) as {
+      key: ReleasedKey;
+      sealed: SealedGroup;
+    };
+    expect([key.dekVersion, sealed.dekVersion]).toEqual([2, 2]);
+    expect(await openSealed(key, sealed)).toEqual({ openai });
+  });
+
+  test("a group still rotating after a second release is not sent", async () => {
+    const t = deploy();
+    await aliceWithKey(t);
+    const sent = stubFetch();
+    rotateDuringRelease(t, { afterFirst: true, beforeSecond: true });
+
+    await expect(
+      t.action(internal.usage.dispatchToWorker, { userId: "alice" }),
+    ).rejects.toThrow(/rotated/);
+    expect(sent).toEqual([]);
+  });
+
+  test("a user with no keys releases nothing", async () => {
+    const t = deploy();
+    await aliceWithKey(t);
+    await t
+      .withIdentity(ALICE)
+      .mutation(api.usage.deleteApiKey, { service: "openai" });
+    const sent = stubFetch();
+    kms.calls.length = 0;
+
+    // Alice's group is there but empty; Bob has none.
+    await t.action(internal.usage.dispatchToWorker, { userId: "alice" });
+    await t.action(internal.usage.dispatchToWorker, { userId: "bob" });
+
+    expect(kms.calls).toEqual([]);
+    expect(sent).toEqual([]);
+    const events = await t.query(internal.usage.recentEvents, {});
+    expect(events.map((e) => e.kind)).not.toContain("key_released");
+  });
+
   test("no worker configured is a clear error, before any release", async () => {
     vi.stubEnv("EXAMPLE_WORKER_URL", undefined);
     const t = deploy();
-    await t.withIdentity(ALICE).action(api.usage.saveApiKey, {
-      service: "openai",
-      apiKey: apiKey(),
-    });
+    await aliceWithKey(t);
     kms.calls.length = 0;
 
     await expect(
       t.action(internal.usage.dispatchToWorker, { userId: "alice" }),
     ).rejects.toThrow(/EXAMPLE_WORKER_URL/);
     expect(kms.calls).toEqual([]);
+  });
+
+  test("a worker URL that isn't https is refused before any release", async () => {
+    vi.stubEnv("EXAMPLE_WORKER_URL", "http://worker.example.com/jobs");
+    const t = deploy();
+    await aliceWithKey(t);
+    const sent = stubFetch();
+    kms.calls.length = 0;
+
+    await expect(
+      t.action(internal.usage.dispatchToWorker, { userId: "alice" }),
+    ).rejects.toThrow(/https/);
+    expect(kms.calls).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("the app's webhook signing secret (env keyring)", () => {
+  test("set by an admin action, read by a query to verify a delivery", async () => {
+    const t = deploy();
+    const secret = `whsec_${hex(24)}`;
+    const body = JSON.stringify({ event: "invoice.paid", id: hex(4) });
+
+    expect(
+      await t.action(internal.usage.setWebhookSecret, { secret }),
+    ).toBeNull();
+    const ok = await t.query(internal.usage.verifyWebhook, {
+      body,
+      signature: await sign(secret, body),
+    });
+    const tampered = await t.query(internal.usage.verifyWebhook, {
+      body: `${body} `,
+      signature: await sign(secret, body),
+    });
+    const garbage = await t.query(internal.usage.verifyWebhook, {
+      body,
+      signature: "not hex",
+    });
+
+    expect([ok, tampered, garbage]).toEqual([true, false, false]);
+    // An env keyring: no KMS call, and the read ran in a query.
+    expect(kms.calls).toEqual([]);
+  });
+
+  test("verifying before the secret is set is a clear error", async () => {
+    const t = deploy();
+
+    await expect(
+      t.query(internal.usage.verifyWebhook, { body: "{}", signature: "00" }),
+    ).rejects.toThrow(/webhook signing secret is not set/);
+  });
+
+  test("a secret that isn't printable ASCII is refused", async () => {
+    const t = deploy();
+
+    await expect(
+      t.action(internal.usage.setWebhookSecret, { secret: " \n" }),
+    ).rejects.toThrow(/printable ASCII/);
   });
 });
 
