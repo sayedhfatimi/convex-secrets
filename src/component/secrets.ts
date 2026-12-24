@@ -284,12 +284,15 @@ export const putMutation = mutation({
  * so a put never lands under a DEK a rotation replaced, nor in a group
  * re-created under another DEK. Puts and deletes of other secrets, moves and
  * KEK rotations leave the DEK as it was, so they never make it seal again.
+ * A group it creates is checked against KEK rotations from when the put
+ * began (`createIn`'s `calledAt`): one started or resumed since refuses it.
  */
 export const putAction = action({
   args: { ...configArgs, ...putArgs },
   returns: v.null(),
   handler: (ctx, a) =>
     boundary(async () => {
+      const calledAt = Date.now();
       const hint = checkPut(a);
       const where = a.tenant === undefined ? {} : { tenant: a.tenant };
       let fresh: { dek: Uint8Array; wrappedDek: string } | undefined;
@@ -313,6 +316,7 @@ export const putAction = action({
               await createIn(ctx, {
                 config: a.config,
                 hash: a.hash,
+                calledAt,
                 ...where,
                 group: a.group,
                 keyring: a.keyring,
