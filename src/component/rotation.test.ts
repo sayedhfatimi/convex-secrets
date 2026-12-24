@@ -1066,6 +1066,180 @@ describe("DEK rotation", () => {
   });
 });
 
+describe("action puts under races", () => {
+  /**
+   * The component on its own, with env keyrings `app` and `spare` and group
+   * `ref` holding `a` under `app`. A hook on the env provider's unwrap runs
+   * `race` (on the next `times` unwraps, not nested) after a DEK is
+   * unwrapped, so between a put's read of the group and its write.
+   */
+  async function racing() {
+    vi.stubEnv("SECRETS_KEKS", `${keks(1)},spare:1:${toBase64(KEKS.v2)}`);
+    const t = convexTest(schema, componentModules);
+    const { config, hash } = await buildConfig({
+      keyrings: { app: { kek: "env" }, spare: { kek: "env" } },
+    });
+    const putAction = (name: string, value: string, keyring?: string) =>
+      t.action(api.secrets.putAction, {
+        config,
+        hash,
+        ...ref,
+        name,
+        value,
+        ...(keyring === undefined ? {} : { keyring }),
+      });
+    await putAction("a", "v-a", "app");
+    const hook = {
+      unwraps: 0,
+      times: 0,
+      race: async () => {},
+    };
+    let busy = false;
+    registerProvider("env", {
+      ...envProvider,
+      async unwrap(pc, b, wrapped) {
+        hook.unwraps++;
+        const dek = await envProvider.unwrap(pc, b, wrapped);
+        if (!busy && hook.times > 0) {
+          hook.times--;
+          busy = true;
+          try {
+            await hook.race();
+          } finally {
+            busy = false;
+          }
+        }
+        return dek;
+      },
+    });
+    /** Runs `race` during the next `times` unwraps; the unwrap count from 0. */
+    const arm = (race: () => Promise<unknown>, times = 1) => {
+      hook.unwraps = 0;
+      hook.times = times;
+      hook.race = async () => {
+        await race();
+      };
+    };
+    const read = (name: string) => t.query(api.secrets.get, { ...ref, name });
+    const group = () => t.run((ctx) => ctx.db.query("groups").first());
+    return { t, config, hash, putAction, arm, hook, read, group };
+  }
+
+  test("a put racing puts and deletes of other secrets writes at once", async () => {
+    const { t, putAction, arm, hook, read, group } = await racing();
+    const before = await group();
+    arm(() => putAction("b", "v-b"));
+    await putAction("c", "v-c");
+    // One unwrap for the put, one for the racing put: no retry.
+    expect(hook.unwraps).toBe(2);
+    arm(() => t.mutation(api.secrets.delete, { ...ref, name: "a" }));
+    await putAction("c", "v-c2");
+    expect(hook.unwraps).toBe(1);
+    expect(await read("a")).toMatchObject({ ok: false });
+    expect(await read("b")).toMatchObject({ ok: true, value: "v-b" });
+    expect(await read("c")).toMatchObject({ ok: true, value: "v-c2" });
+    // Every put and delete still bumped `revision` and kept `secretCount`.
+    const after = await group();
+    expect(after?.dekVersion).toBe(before?.dekVersion);
+    expect(after?.revision).toBe((before?.revision ?? 0) + 4);
+    expect(after?.secretCount).toBe(2);
+  });
+
+  test("a put racing a move writes at once and reads after it", async () => {
+    const { t, config, hash, putAction, arm, hook, read, group } =
+      await racing();
+    arm(() =>
+      t.action(api.rotation.moveGroup, { config, hash, ...ref, to: "spare" }),
+    );
+    await putAction("b", "v-b");
+    // The put's unwrap and the move's: the put didn't seal again.
+    expect(hook.unwraps).toBe(2);
+    expect((await group())?.keyring).toBe("spare");
+    expect(await read("a")).toMatchObject({ ok: true, value: "v-a" });
+    expect(await read("b")).toMatchObject({ ok: true, value: "v-b" });
+  });
+
+  test("a put racing rotateGroup seals again under the new DEK", async () => {
+    const { config, hash, t, putAction, arm, hook, read, group } =
+      await racing();
+    const rotate = () =>
+      t.action(api.rotation.rotateGroup, { config, hash, ...ref });
+    arm(rotate);
+    await putAction("b", "v-b");
+    // The put's, the rotation's, then the put's again under the new DEK.
+    expect(hook.unwraps).toBe(3);
+    expect((await group())?.dekVersion).toBe(2);
+    expect(await read("a")).toMatchObject({ ok: true, value: "v-a" });
+    expect(await read("b")).toMatchObject({ ok: true, value: "v-b" });
+
+    // A DEK rotated during every attempt: refused after 3, nothing written.
+    arm(rotate, 3);
+    const busy = fromConvexError(
+      await putAction("c", "v-c").then(
+        () => null,
+        (e: unknown) => e,
+      ),
+    );
+    if (!(busy instanceof SecretsError)) throw busy;
+    expect(busy.code).toBe("invalid_argument");
+    expect(busy.message).toContain("changed during the put 3 times");
+    expect((await group())?.dekVersion).toBe(5);
+    expect(await read("c")).toMatchObject({ ok: false });
+    expect(await read("b")).toMatchObject({ ok: true, value: "v-b" });
+  });
+
+  test("a put racing deleteGroup and a re-create lands in the new group under its DEK", async () => {
+    const { config, hash, t, putAction, arm, hook, read, group } =
+      await racing();
+    const old = await group();
+    arm(async () => {
+      await t.mutation(api.groups.delete, ref);
+      await t.action(api.groups.create, {
+        config,
+        hash,
+        ...ref,
+        keyring: "app",
+      });
+    });
+    await putAction("b", "v-b", "app");
+    // The write refused the deleted row, and the put sealed again under the
+    // new group's DEK.
+    expect(hook.unwraps).toBe(2);
+    const now = await group();
+    expect(now?._id).not.toBe(old?._id);
+    expect(now?.secretCount).toBe(1);
+    const rows = await t.run((ctx) => ctx.db.query("secrets").collect());
+    expect(rows.map((r) => [r.name, r.groupId])).toEqual([["b", now?._id]]);
+    expect(await read("a")).toMatchObject({ ok: false });
+    expect(await read("b")).toMatchObject({ ok: true, value: "v-b" });
+  });
+
+  test("new names racing at the cap: the write checks the current count", async () => {
+    const { t, putAction, arm, read, group } = await racing();
+    for (let i = 1; i < 99; i++) {
+      await t.mutation(api.secrets.putMutation, {
+        ...ref,
+        name: `s${i}`,
+        value: "v",
+      });
+    }
+    expect((await group())?.secretCount).toBe(99);
+    arm(() => putAction("y", "v-y"));
+    const full = fromConvexError(
+      await putAction("x", "v-x").then(
+        () => null,
+        (e: unknown) => e,
+      ),
+    );
+    if (!(full instanceof SecretsError)) throw full;
+    expect(full.code).toBe("invalid_argument");
+    expect(full.message).toContain("already holds 100 secrets");
+    expect((await group())?.secretCount).toBe(100);
+    expect(await read("y")).toMatchObject({ ok: true, value: "v-y" });
+    expect(await read("x")).toMatchObject({ ok: false });
+  });
+});
+
 describe("moving a group", () => {
   test("move env to kms keeps values readable", async () => {
     const { t, fake, secrets, inAction, inQuery } = setup();

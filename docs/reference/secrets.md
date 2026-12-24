@@ -80,7 +80,7 @@ Stores a value, replacing any earlier one of the same name. From a mutation the 
 
 **Errors:**
 
-- `invalid_argument`: a bad name, a value over 32 KiB, a hint over 64 characters, a `keyring` other than the existing group's, a group already holding 100 secrets (for a new name), or a group that changed under the put 3 times running.
+- `invalid_argument`: a bad name, a value over 32 KiB, a hint over 64 characters, a `keyring` other than the existing group's, a group already holding 100 secrets (for a new name), or, from an action, a group whose DEK was rotated (or that was deleted) during the put 3 times running.
 - `wrong_context`: from a mutation, the group doesn't exist (creating it needs an action), or the group is on a KMS keyring.
 - `not_found`: from an action, the group doesn't exist and no `keyring` was given.
 - `key_unavailable`, `integrity`, `access_denied`, `kms_unavailable`, `credentials_failed`: the group's DEK couldn't be unwrapped, as in [Errors](../errors.md).
@@ -89,6 +89,7 @@ Stores a value, replacing any earlier one of the same name. From a mutation the 
 
 - The value is encrypted with AES-256-GCM under the group's DEK with a fresh nonce, bound to its tenant, group and name ([Stored format](../format.md)). The plaintext is never stored, logged or put in an error.
 - The hint is stored in plain text. Choose it knowing that: never more of a value than a user would show on a settings page.
+- From an action, the value is encrypted first, then stored only if the group's DEK is still the one it was encrypted under; a DEK rotation meanwhile makes it read the group and encrypt again. Puts and deletes of other secrets, moves and KEK rotations meanwhile leave the DEK as it was, so they never hold a put up.
 - Records a `put` event.
 
 **Example:**

@@ -278,10 +278,12 @@ export const putMutation = mutation({
 /**
  * Stores a value from an action, for any keyring. With `keyring`, a missing
  * group is created under it; without, a missing group is `not_found`. The
- * value is sealed here, then `write` stores it only if the group is still
- * at the DEK version and revision it was sealed under; otherwise the group
- * is read again and the value sealed again, at most `MAX_PUT_ATTEMPTS`
- * times, so a put never lands under a DEK a rotation replaced.
+ * value is sealed here, then `write` stores it only if the same group row
+ * is still at the DEK version it was sealed under; otherwise the group is
+ * read again and the value sealed again, at most `MAX_PUT_ATTEMPTS` times,
+ * so a put never lands under a DEK a rotation replaced, nor in a group
+ * re-created under another DEK. Puts and deletes of other secrets, moves and
+ * KEK rotations leave the DEK as it was, so they never make it seal again.
  */
 export const putAction = action({
   args: { ...configArgs, ...putArgs },
@@ -335,7 +337,6 @@ export const putAction = action({
           const written = await ctx.runMutation(internal.secrets.write, {
             groupId: row._id,
             dekVersion: row.dekVersion,
-            revision: row.revision,
             name: a.name,
             ciphertext,
             ...(hint === undefined ? {} : { hint }),
@@ -354,14 +355,18 @@ export const putAction = action({
 });
 
 /**
- * An action's write: stores the sealed value only if the group is still at
- * `dekVersion` and `revision` (false otherwise, and nothing is written).
+ * An action's write: stores the sealed value only if group row `groupId`
+ * still exists and is still at `dekVersion` (false otherwise, and nothing is
+ * written). The cap is checked here, on the row as it is now. A put or
+ * delete of another secret meanwhile doesn't matter: the value is bound to
+ * its tenant, group and name and the DEK is unchanged; and this write bumps
+ * `revision` in turn, so a DEK rotation that read the group before it reads
+ * it again.
  */
 export const write = internalMutation({
   args: {
     groupId: v.id("groups"),
     dekVersion: v.number(),
-    revision: v.number(),
     name: v.string(),
     ciphertext: v.string(),
     hint: v.optional(v.string()),
@@ -370,13 +375,7 @@ export const write = internalMutation({
   handler: (ctx, a) =>
     boundary(async () => {
       const row = await ctx.db.get(a.groupId);
-      if (
-        row === null ||
-        row.dekVersion !== a.dekVersion ||
-        row.revision !== a.revision
-      ) {
-        return false;
-      }
+      if (row === null || row.dekVersion !== a.dekVersion) return false;
       const existing = await roomFor(ctx, row, a.name);
       await writeSecret(ctx, row, existing, a.name, a.ciphertext, a.hint);
       return true;
