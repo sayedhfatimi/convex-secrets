@@ -29,7 +29,7 @@ A value moved to another name, group or tenant, or a wrapped DEK moved to anothe
 
 **Env keyrings.** The DEK is encrypted with AES-256-GCM under the keyring's KEK version, a 32-byte key from `SECRETS_KEKS`, in the same layout as a value: standard base64 of `0x01 ‖ nonce (12 bytes) ‖ encrypted DEK (32 bytes) ‖ tag (16 bytes)`, with the associated data above. The group stores the KEK version beside it.
 
-**AWS KMS keyrings.** The wrapped DEK is the ciphertext blob KMS returns from `GenerateDataKey` or `Encrypt`, stored as base64, and the group stores the key ARN that KMS answered with. Unwrapping calls `Decrypt` with `KeyId` pinned to that ARN. Every call carries this encryption context:
+**AWS KMS keyrings.** The wrapped DEK is the ciphertext blob KMS returns from `GenerateDataKey`, `Encrypt` or, after a KEK rotation within one region and account, `ReEncrypt`, stored as base64, and the group stores the key ARN that KMS answered with. Unwrapping calls `Decrypt` with `KeyId` pinned to that ARN. Every call carries this encryption context:
 
 <!-- sample: condensed -->
 ```ts

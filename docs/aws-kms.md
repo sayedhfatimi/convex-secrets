@@ -106,9 +106,10 @@ Give the component its own IAM user or role, and a policy naming the key ARN, ne
 ```
 
 - `StringEquals` on `kms:EncryptionContext:<key>` compares the value case-sensitively; the entry's name matches case-insensitively. Pair it with `ForAllValues:StringEquals` on `kms:EncryptionContextKeys`, so a request carrying any other context key is refused too.
-- For a rotation to a second key, list both ARNs in `SecretsRotateAndMove`'s `Resource` (or give each its statement): `ReEncryptFrom` is checked on the old one, `ReEncryptTo` on the new.
+- For a rotation to a second key, list both ARNs in `SecretsRotateAndMove`'s `Resource` (or give each its statement): `ReEncryptFrom` is checked on the old one, `ReEncryptTo` on the new. List the new ARN in `SecretsUseKey` too: new groups call `GenerateDataKey` under it, and every group the rotation moved is read with `Decrypt` pinned to it. Keep the old ARN there until no group is left under it.
 - Condition on `kms:EncryptionContext:cs:tenant` or a fixed entry (an instance id) to give each tenant's or instance's credentials only its own groups ([Tenants](tenants.md)).
 - **`check()` probes as the group `cs:check`**, with no tenant; nothing is stored under it. A policy that conditions `kms:EncryptionContext:cs:group` on your app's group names (a `StringLike` on `user:*`, say) must also allow `cs:check`, or `check()` is denied at its round trip while every real group works.
+- **The probe carries no `cs:tenant`**, only `cs:keyring`, `cs:group` and the keyring's fixed entries. A `StringEquals` on `kms:EncryptionContext:cs:tenant`, or on any context key the probe doesn't carry, never matches it, so `check()` is denied. Either have your callback return separate credentials for purpose `check`, whose policy allows the probe's context, or add a statement allowing `GenerateDataKey` and `Decrypt` for the group `cs:check` with no `cs:tenant` key. The component stores nothing under `cs:check`, so as long as no group of your own has that name, the statement opens nothing.
 
 ## The encryption context
 
@@ -123,7 +124,7 @@ Every call for a group carries this encryption context, and the same context wra
 
 - **Identifiers only.** KMS writes the context in plain text to CloudTrail, so it holds names your app chose, never a value. Choose group names and tenants that are ids, not personal data.
 - **The `cs:` keys are the component's own**: a fixed `context` key may not start with `cs:` in any letter case, `$` or `_`, and no two may differ only by case, since IAM matches context key names case-insensitively. At most 8 fixed entries, each key and value at most 128 characters.
-- **Fixed values must stay the same for the life of the data.** A DEK wrapped under one context can't be unwrapped under another, so changing a fixed value makes every group under the keyring unreadable until it is changed back. To change one, declare a new keyring with the new context and move the groups ([Rotation](rotation.md#moving-a-group-to-another-keyring)).
+- **Fixed values must stay the same for the life of the data.** A DEK wrapped under one context can't be unwrapped under another, so changing a fixed value makes every group under the keyring unreadable, with `integrity`, until it is changed back. To change one, declare a new keyring with the new context and move the groups ([Rotation](rotation.md#moving-a-group-to-another-keyring)).
 
 A secret's own name is not in the KMS context: one DEK serves a whole group. It is bound into its value's associated data instead ([Stored format](format.md#associated-data)), so a value can't be moved to another name.
 
@@ -179,6 +180,8 @@ export const teamCredentials = internalQuery({
 ```
 
 A deployment per customer needs no per-tenant keys: each one simply declares its own key.
+
+**Give each deployment its own key**, dev and prod included. Nothing deployment-specific is bound into the encryption context or the wrapped blob, so if two deployments share a KMS key and their credentials may use it, a snapshot of one's tables, imported into the other, opens there ([Security](security.md#what-it-doesnt-protect-against)).
 
 ## Accounts and regions
 
