@@ -75,6 +75,7 @@ const FINAL: Record<string, ErrorCode> = {
   ExpiredTokenException: "access_denied",
   IncompleteSignature: "access_denied",
   InvalidSignatureException: "access_denied",
+  MissingAuthenticationTokenException: "access_denied",
   NotFoundException: "key_unavailable",
   DisabledException: "key_unavailable",
   KMSInvalidStateException: "key_unavailable",

@@ -448,15 +448,19 @@ describe("kmsCall", () => {
     }
   });
 
-  test("live unsigned reply is kms_unavailable, not retried, with no causes", async () => {
+  test("live unsigned reply is access_denied, not retried, with its own causes", async () => {
     const { fetch, sent } = recorder(["unsigned", "decrypt.ok"]);
     const e = await failure(
       kmsCall(context(fetch), CREDS, "us-east-1", "Decrypt", decryptBody),
     );
     expect(sent).toHaveLength(1);
-    expect(e.code).toBe("kms_unavailable");
+    expect(e.code).toBe("access_denied");
     expect(kmsCodeOf(e)).toBe("MissingAuthenticationTokenException");
-    expect(e.causes).toBeUndefined();
+    expect(e.causes?.[0]).toBe(
+      "the request carried no credentials (the credentials callback returned no access key, or the request was sent unsigned)",
+    );
+    // Nothing was authenticated, so no IAM or key policy was consulted.
+    expect(e.causes?.join("\n")).not.toMatch(/IAM|key policy|allow|account/i);
     expect(e.message).toBe(
       'KMS Decrypt failed for keyring "users" (MissingAuthenticationTokenException): Missing Authentication Token',
     );

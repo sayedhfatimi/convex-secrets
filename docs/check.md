@@ -47,4 +47,4 @@ AWS answers several different mistakes with the same `AccessDeniedException`: an
 4. The IAM policy doesn't allow the operation on the key.
 5. The credentials belong to another AWS account than the key's, and the key policy doesn't allow that account.
 
-An explicit deny in any policy comes first when AWS's message says so, since no allow overrides it. For `DescribeKey` the first cause is a context condition on its allow. An unknown access key, a bad signature or an expired session token gets its own causes. The same `causes` come with an `access_denied` error from any other call ([Errors](errors.md)).
+An explicit deny in any policy comes first when AWS's message says so, since no allow overrides it. For `DescribeKey` the first cause is a context condition on its allow. An unknown access key, a bad signature, an expired session token or a request KMS found unsigned gets its own causes. The same `causes` come with an `access_denied` error from any other call ([Errors](errors.md)).
