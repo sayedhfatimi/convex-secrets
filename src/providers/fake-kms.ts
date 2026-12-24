@@ -15,7 +15,11 @@ import type { KekProvider } from "./types.js";
  * didn't wrap the blob; disabled keys and keys pending deletion; a request
  * signed for one region not finding another region's key; and the refusals
  * the options switch on. It checks a request is SigV4-shaped for `kms`, not
- * its signature.
+ * its signature. Its replies take the shapes and texts KMS sent live
+ * (2026-12-24, `test/fixtures/kms`): every error an HTTP 400 (5xx aside),
+ * `AccessDeniedException` with `Message` ending in a console link, the
+ * others with `message`, and `KeyOrigin` and key material ids beside the
+ * fields the provider reads.
  */
 
 export type FakeKmsOptions = {
@@ -66,6 +70,8 @@ export type FakeKms = {
 const ACCOUNT = "111122223333";
 const KEY_ARN = /^arn:aws:kms:([a-z0-9-]+):(\d{12}):key\/([A-Za-z0-9-]+)$/;
 const ALIAS_ARN = /^arn:aws:kms:([a-z0-9-]+):(\d{12}):(alias\/.+)$/;
+/** The key material id the fake answers with for every key. */
+const KEY_MATERIAL_ID = "0".repeat(64);
 const SCOPE =
   /^AWS4-HMAC-SHA256 Credential=[^/\s]+\/\d{8}\/([a-z0-9-]+)\/([a-z0-9-]+)\/aws4_request, ?SignedHeaders=[a-z0-9;-]+, ?Signature=[0-9a-f]{64}$/;
 
@@ -215,13 +221,14 @@ export function createFakeKms(options: FakeKmsOptions = {}): FakeKms {
     const k = KEY_ARN.exec(keyId);
     const al = ALIAS_ARN.exec(keyId);
     if (k) {
+      // KMS names the ARN's own region, not the endpoint's.
       if (k[1] !== region) {
-        throw new KmsReply("NotFoundException", `Invalid arn ${region}`);
+        throw new KmsReply("NotFoundException", `Invalid arn ${k[1]}`);
       }
       arn = keyId;
     } else if (al) {
       if (al[1] !== region) {
-        throw new KmsReply("NotFoundException", `Invalid arn ${region}`);
+        throw new KmsReply("NotFoundException", `Invalid arn ${al[1]}`);
       }
       arn = aliases.get(al[3] as string);
     } else if (keyId.startsWith("alias/")) {
@@ -251,11 +258,17 @@ export function createFakeKms(options: FakeKmsOptions = {}): FakeKms {
     return k;
   };
 
-  const denied = (action: string, resource: string) =>
-    new KmsReply(
+  let denials = 0;
+  /** KMS's refusal, as sent live: an HTTP 400 ending in a console link. */
+  const denied = (action: string, resource: string) => {
+    denials += 1;
+    const id = `fakeauthorizationid${String(denials).padStart(6, "0")}`;
+    const region = KEY_ARN.exec(resource)?.[1] ?? "us-east-1";
+    return new KmsReply(
       "AccessDeniedException",
-      `User: arn:aws:iam::${ACCOUNT}:user/fake-kms is not authorized to perform: kms:${action} on resource: ${resource} because no identity-based policy allows the kms:${action} action`,
+      `User: arn:aws:iam::${ACCOUNT}:user/fake-kms is not authorized to perform: kms:${action} on resource: ${resource} because no identity-based policy allows the kms:${action} action. Go to https://${region}.console.aws.amazon.com/iam/home?region=${region}#/authorization-details/${id} for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: ${id}`,
     );
+  };
 
   const seal = async (
     arn: string,
@@ -367,7 +380,8 @@ export function createFakeKms(options: FakeKmsOptions = {}): FakeKms {
             contextOf(body, "EncryptionContext"),
           ),
           KeyId: arn,
-          KeyMaterialId: "0".repeat(64),
+          KeyMaterialId: KEY_MATERIAL_ID,
+          KeyOrigin: "AWS_KMS",
           Plaintext: toBase64(plaintext),
         };
       }
@@ -405,7 +419,8 @@ export function createFakeKms(options: FakeKmsOptions = {}): FakeKms {
         return {
           EncryptionAlgorithm: "SYMMETRIC_DEFAULT",
           KeyId: arn,
-          KeyMaterialId: "0".repeat(64),
+          KeyMaterialId: KEY_MATERIAL_ID,
+          KeyOrigin: "AWS_KMS",
           Plaintext: toBase64(plaintext),
         };
       }
@@ -429,9 +444,13 @@ export function createFakeKms(options: FakeKmsOptions = {}): FakeKms {
             contextOf(body, "DestinationEncryptionContext"),
           ),
           DestinationEncryptionAlgorithm: "SYMMETRIC_DEFAULT",
+          DestinationKeyMaterialId: KEY_MATERIAL_ID,
+          DestinationKeyOrigin: "AWS_KMS",
           KeyId: dest,
           SourceEncryptionAlgorithm: "SYMMETRIC_DEFAULT",
           SourceKeyId: arn,
+          SourceKeyMaterialId: KEY_MATERIAL_ID,
+          SourceKeyOrigin: "AWS_KMS",
         };
       }
       case "DescribeKey": {
@@ -442,7 +461,9 @@ export function createFakeKms(options: FakeKmsOptions = {}): FakeKms {
           KeyMetadata: {
             AWSAccountId: m[2],
             Arn: arn,
-            CreationDate: 1766448000,
+            // Fractional epoch seconds, as KMS sends it.
+            CreationDate: 1766448000.123,
+            CurrentKeyMaterialId: KEY_MATERIAL_ID,
             CustomerMasterKeySpec: "SYMMETRIC_DEFAULT",
             Description: "",
             Enabled: k.state === "Enabled",
@@ -525,8 +546,8 @@ export function createFakeKms(options: FakeKmsOptions = {}): FakeKms {
       return reply(200, await handle(op, body, region));
     } catch (e) {
       if (!(e instanceof KmsReply)) throw e;
-      // Access denials carry `Message`, KMS's own errors `message` (as the
-      // fixtures record; Task 5a confirms live).
+      // Access denials carry `Message`, KMS's own errors `message`, as
+      // recorded live (2026-12-24).
       const field = e.type === "AccessDeniedException" ? "Message" : "message";
       return reply(e.status, {
         __type: e.type,
