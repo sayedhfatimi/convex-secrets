@@ -4,10 +4,12 @@ import { SecretsError, type SecretsErrorFields } from "./errors.js";
 import {
   CONTEXT_PREFIX,
   type Credentials,
+  type KeyringConfig,
   MAX_CONTEXT_CHARS,
   MAX_CONTEXT_ENTRIES,
   MAX_NAME_CHARS,
   type Purpose,
+  type SecretsConfig,
 } from "./types.js";
 
 /** Name rules for keyrings, tenants, groups and secrets, and the options check. */
@@ -35,6 +37,23 @@ export function assertKeyringName(name: unknown): asserts name is string {
       "a keyring name is a lowercase letter then up to 31 lowercase letters, digits or hyphens",
     );
   }
+}
+
+/**
+ * The key a keyring's new wraps go under, as `config` declares it, in a
+ * form two configs' declarations compare by: its kind, and for a KMS
+ * keyring its `keyId`. An env declaration names no key (its versions are in
+ * `SECRETS_KEKS`), so two env declarations never differ. Credentials
+ * handles, which may differ between deploys, and fixed context are not
+ * part of it. Null when `config` doesn't declare the keyring.
+ */
+export function keyringTarget(
+  config: Pick<SecretsConfig, "keyrings">,
+  keyring: string,
+): string | null {
+  if (!Object.hasOwn(config.keyrings, keyring)) return null;
+  const decl = config.keyrings[keyring] as KeyringConfig;
+  return decl.kek === "aws-kms" ? `aws-kms ${decl.keyId}` : decl.kek;
 }
 
 // ---------------------------------------------------------------------------

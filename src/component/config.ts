@@ -10,19 +10,22 @@ import type { MutationCtx, QueryCtx } from "./_generated/server.js";
  * SHA-256 of the canonical JSON, handle kinds included). It writes only
  * when the hash is new, so two configs in use on one deployment never
  * contend on these rows; a known hash costs one indexed read. Run by the
- * mutations that insert a group or a job.
+ * mutations that insert a group or a job, and by the writes of
+ * `rotateGroup` and `moveGroup`. Returns when the config was first
+ * recorded (its row's `_creationTime`, now when this call recorded it).
  */
 export async function recordConfig(
   ctx: MutationCtx,
   config: SecretsConfig,
   hash: string,
-): Promise<void> {
+): Promise<number> {
   const known = await ctx.db
     .query("configs")
     .withIndex("by_hash", (q) => q.eq("hash", hash))
     .first();
-  if (known) return;
-  await ctx.db.insert("configs", { hash, config });
+  if (known) return known._creationTime;
+  const id = await ctx.db.insert("configs", { hash, config });
+  return (await ctx.db.get(id))?._creationTime ?? Date.now();
 }
 
 /** A recorded config by its hash; `not_found` if it was never recorded. */

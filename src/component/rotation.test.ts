@@ -22,7 +22,7 @@ import {
 } from "../providers/fake-kms.js";
 import { registerProvider, resetProviders } from "../providers/registry.js";
 import { fromConvexError } from "../shared/convexErrors.js";
-import type { KeyringDecl } from "../shared/convexTypes.js";
+import type { KeyringDecl, SecretsOptions } from "../shared/convexTypes.js";
 import { SecretsError } from "../shared/errors.js";
 import { MAX_UNAVAILABLE_LISTED, ROTATION_PAGE } from "../shared/types.js";
 import { api, internal } from "./_generated/api.js";
@@ -75,15 +75,18 @@ const kms = (
 
 type App = ReturnType<typeof testApp>;
 
-/** A client: env keyring `app` (releasable), KMS keyrings `vault` (`keyId`) and `jobs`. */
+/** Env keyring `app` (releasable), KMS keyrings `vault` (`keyId`) and `jobs`. */
+const options = (keyId = ARN, jobsKey = ARN) => ({
+  keyrings: {
+    app: { kek: "env", releasable: true } as KeyringDecl,
+    vault: kms(keyId, { query: credentialsQuery }, true),
+    jobs: kms(jobsKey, { action: credentialsAction }),
+  },
+});
+
+/** A client with `options(keyId, jobsKey)`. */
 const client = (component: App["component"], keyId = ARN, jobsKey = ARN) =>
-  new Secrets(component, {
-    keyrings: {
-      app: { kek: "env", releasable: true },
-      vault: kms(keyId, { query: credentialsQuery }, true),
-      jobs: kms(jobsKey, { action: credentialsAction }),
-    },
-  });
+  new Secrets(component, options(keyId, jobsKey));
 
 function setup() {
   const app = testApp();
@@ -1008,7 +1011,7 @@ describe("DEK rotation", () => {
     expect(await read("c")).toMatchObject({ ok: true, value: "n-3" });
   });
 
-  test("rotateGroup yields to a KEK rotation that moved the group", async () => {
+  test("rotateGroup is refused by a KEK rotation run during it", async () => {
     // The component on its own, so a provider hook can run a whole KEK
     // rotation while the DEK rotation is between its generate and swap.
     const t = convexTest(schema, componentModules);
@@ -1026,6 +1029,8 @@ describe("DEK rotation", () => {
     });
     // The first new DEK is made under version 1; then version 2 is added
     // and the KEK rotation runs to the end, moving the group to version 2.
+    // A running action may go on reading the old `SECRETS_KEKS`, so the
+    // rotation can't count on making its DEK again under version 2.
     let generated = 0;
     let jobId: string | undefined;
     registerProvider("env", {
@@ -1034,6 +1039,7 @@ describe("DEK rotation", () => {
         generated++;
         const made = await envProvider.generate(pc, b);
         if (generated === 1) {
+          vi.setSystemTime(Date.now() + 60_000);
           vi.stubEnv("SECRETS_KEKS", keks(1, 2));
           ({ jobId } = await t.mutation(api.rotation.rotateKek, {
             config,
@@ -1045,21 +1051,37 @@ describe("DEK rotation", () => {
         return made;
       },
     });
-    expect(
-      await t.action(api.rotation.rotateGroup, { config, hash, ...ref }),
-    ).toEqual({ dekVersion: 2 });
+    const refused = fromConvexError(
+      await t.action(api.rotation.rotateGroup, { config, hash, ...ref }).then(
+        () => null,
+        (e: unknown) => e,
+      ),
+    );
+    if (!(refused instanceof SecretsError)) throw refused;
+    expect(refused.code).toBe("invalid_argument");
+    expect(refused.message).toContain(
+      'the key of keyring "app" was rotated during this call',
+    );
+    expect(refused.keyring).toBe("app");
     if (jobId === undefined) throw new Error("no job");
     expect(await t.query(api.rotation.job, { jobId })).toMatchObject({
       done: 1,
       unavailableCount: 0,
       finished: true,
     });
-    // The swap saw the job's re-wrap and made the DEK again, under version 2.
-    expect(generated).toBe(2);
+    // Refused at once, not made again: the group is where the job put it.
+    expect(generated).toBe(1);
     const group = await t.run((ctx) => ctx.db.query("groups").first());
     expect(group?.kek).toEqual({ kind: "env", version: 2 });
-    expect(group?.dekVersion).toBe(2);
+    expect(group?.dekVersion).toBe(1);
     expect(await read("a")).toMatchObject({ ok: true, value: "v-a" });
+    // Called again, it rotates under version 2.
+    expect(
+      await t.action(api.rotation.rotateGroup, { config, hash, ...ref }),
+    ).toEqual({ dekVersion: 2 });
+    expect((await t.run((ctx) => ctx.db.query("groups").first()))?.kek).toEqual(
+      { kind: "env", version: 2 },
+    );
     // Version 1 can go: nothing is left under it.
     vi.stubEnv("SECRETS_KEKS", keks(2));
     expect(await read("a")).toMatchObject({ ok: true, value: "v-a" });
@@ -1331,5 +1353,447 @@ describe("moving a group", () => {
     expect(
       await inAction((ctx) => secrets.getOrThrow(ctx, { ...ref, name: "a" })),
     ).toBe("v-a");
+  });
+});
+
+describe("a call under a config a KEK rotation replaced", () => {
+  /** Moves the clock on, so what follows is later than what came before. */
+  const later = () => vi.setSystemTime(Date.now() + 60_000);
+
+  /**
+   * A KEK rotation of `keyring` under `opts`, later than anything before,
+   * run to the end, from inside a provider call: there a function path
+   * names the component's own module, so `rotateKek` is called by `api`.
+   * Its config is built now, in an app mutation (handles need one).
+   */
+  async function kekRotation(
+    app: ReturnType<typeof setup>,
+    opts: SecretsOptions,
+    keyring: string,
+  ): Promise<() => Promise<void>> {
+    const built = await app.inMutation(() => buildConfig(opts));
+    return async () => {
+      later();
+      await app.t.mutation(api.rotation.rotateKek, {
+        ...built,
+        keyring,
+      });
+      await runJobs(app.t);
+    };
+  }
+
+  /** The same, run now from the test: by the app, through the client. */
+  async function kekRotationNow(
+    app: ReturnType<typeof setup>,
+    opts: SecretsOptions,
+    keyring: string,
+  ): Promise<void> {
+    later();
+    const secrets = new Secrets(app.component, opts);
+    await app.inMutation((ctx) => secrets.rotateKek(ctx, { keyring }));
+    await runJobs(app.t);
+  }
+
+  /**
+   * The fake KMS provider, with `during` run once inside its first `op`
+   * call: between a rotation's or a move's read of the group and its write.
+   */
+  function hookKms(
+    fake: FakeKms,
+    op: "generate" | "wrap",
+    during: () => Promise<unknown>,
+  ): void {
+    const base = fakeKmsProvider(fake, { random: () => 0 });
+    let armed = true;
+    const fire = async () => {
+      if (!armed) return;
+      armed = false;
+      await during();
+    };
+    registerProvider("aws-kms", {
+      ...base,
+      async generate(pc, b) {
+        const made = await base.generate(pc, b);
+        if (op === "generate") await fire();
+        return made;
+      },
+      async wrap(pc, b, dek) {
+        const wrapped = await base.wrap(pc, b, dek);
+        if (op === "wrap") await fire();
+        return wrapped;
+      },
+    });
+  }
+
+  test("rotateGroup refuses to undo a KMS key change made during it", async () => {
+    const app = setup();
+    const { t, fake, component, secrets, inAction } = app;
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+    );
+    // While the rotation is between its read and its swap, the keyring's
+    // key changes to NEXT_ARN and a KEK rotation moves the group there.
+    hookKms(
+      fake,
+      "generate",
+      await kekRotation(app, options(NEXT_ARN), "vault"),
+    );
+    const refused = await inAction((ctx) =>
+      outcome(secrets.rotateGroup(ctx, ref)),
+    );
+    expect(refused).toMatchObject({
+      code: "invalid_argument",
+      keyring: "vault",
+    });
+    expect(refused.message).toContain(`group "${ref.group}"`);
+    expect(refused.message).toContain('keyring "vault"');
+    // The group stays where the KEK rotation put it, with its DEK.
+    const group = await groupOf(t, ref.tenant, ref.group);
+    expect(group?.kek).toEqual({ kind: "aws-kms", keyArn: NEXT_ARN });
+    expect(group?.dekVersion).toBe(1);
+    const next = client(component, NEXT_ARN);
+    fake.disableKey(ARN);
+    expect(
+      await inAction((ctx) => next.getOrThrow(ctx, { ...ref, name: "a" })),
+    ).toBe("v-a");
+    // Called again under the current config, it rotates onto NEXT_ARN.
+    expect(await inAction((ctx) => next.rotateGroup(ctx, ref))).toEqual({
+      dekVersion: 2,
+    });
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: NEXT_ARN,
+    });
+  });
+
+  test("moveGroup env to kms refuses a target whose key changed during it", async () => {
+    const app = setup();
+    const { t, fake, secrets, inAction } = app;
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "app" }),
+    );
+    const before = await groupOf(t, ref.tenant, ref.group);
+    hookKms(fake, "wrap", await kekRotation(app, options(NEXT_ARN), "vault"));
+    const refused = await inAction((ctx) =>
+      outcome(secrets.moveGroup(ctx, { ...ref, to: "vault" })),
+    );
+    expect(refused).toMatchObject({
+      code: "invalid_argument",
+      keyring: "vault",
+    });
+    expect(refused.message).toContain(`group "${ref.group}"`);
+    // Nothing moved: the group is still under `app`, as it was.
+    expect(await groupOf(t, ref.tenant, ref.group)).toEqual(before);
+    expect(
+      await inAction((ctx) => secrets.getOrThrow(ctx, { ...ref, name: "a" })),
+    ).toBe("v-a");
+  });
+
+  test("moveGroup kms to kms refuses a target whose key changed during it", async () => {
+    const app = setup();
+    const { t, fake, inAction } = app;
+    const secrets = client(app.component, ARN, ARN);
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+    );
+    const before = await groupOf(t, ref.tenant, ref.group);
+    hookKms(
+      fake,
+      "wrap",
+      await kekRotation(app, options(ARN, NEXT_ARN), "jobs"),
+    );
+    const refused = await inAction((ctx) =>
+      outcome(secrets.moveGroup(ctx, { ...ref, to: "jobs" })),
+    );
+    expect(refused).toMatchObject({
+      code: "invalid_argument",
+      keyring: "jobs",
+    });
+    expect(await groupOf(t, ref.tenant, ref.group)).toEqual(before);
+    expect(
+      await inAction((ctx) => secrets.getOrThrow(ctx, { ...ref, name: "a" })),
+    ).toBe("v-a");
+  });
+
+  test("a job resumed during the call counts from when it resumed", async () => {
+    const app = setup();
+    const { t, fake, component, inAction, inMutation } = app;
+    const next = client(component, NEXT_ARN);
+    // A job under NEXT_ARN starts, and doesn't run yet.
+    await inMutation((ctx) => next.rotateKek(ctx, { keyring: "vault" }));
+    later();
+    // Then a config on ARN, newer than the job's start, makes the group.
+    const current = client(component, ARN, WEST_ARN);
+    await inAction((ctx) =>
+      current.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+    );
+    later();
+    // During the rotation the job is resumed under NEXT_ARN and runs.
+    hookKms(
+      fake,
+      "generate",
+      await kekRotation(app, options(NEXT_ARN), "vault"),
+    );
+    const refused = await inAction((ctx) =>
+      outcome(current.rotateGroup(ctx, ref)),
+    );
+    expect(refused).toMatchObject({
+      code: "invalid_argument",
+      keyring: "vault",
+    });
+    const { groups, jobs } = await tables(t);
+    expect(groups.map((g) => g.kek.keyArn)).toEqual([NEXT_ARN]);
+    expect(jobs).toEqual([expect.objectContaining({ finished: true })]);
+  });
+
+  test("a call under a config newer than the latest job goes ahead", async () => {
+    const { t, component, secrets, inAction, inMutation } = setup();
+    await inAction(async (ctx) => {
+      await secrets.put(ctx, {
+        ...ref,
+        name: "a",
+        value: "v-a",
+        keyring: "vault",
+      });
+      await secrets.put(ctx, {
+        group: "other",
+        name: "a",
+        value: "v-o",
+        keyring: "app",
+      });
+    });
+    // A finished job under ARN; then the keyring's key changes, and no
+    // job runs under the new key yet.
+    await inMutation((ctx) => secrets.rotateKek(ctx, { keyring: "vault" }));
+    await runJobs(t);
+    later();
+    const next = client(component, NEXT_ARN);
+    expect(await inAction((ctx) => next.rotateGroup(ctx, ref))).toEqual({
+      dekVersion: 2,
+    });
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: NEXT_ARN,
+    });
+    await inAction((ctx) =>
+      next.moveGroup(ctx, { group: "other", to: "vault" }),
+    );
+    expect((await groupOf(t, undefined, "other"))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: NEXT_ARN,
+    });
+    expect(
+      await inAction(async (ctx) => [
+        await next.getOrThrow(ctx, { ...ref, name: "a" }),
+        await next.getOrThrow(ctx, { group: "other", name: "a" }),
+      ]),
+    ).toEqual(["v-a", "v-o"]);
+  });
+
+  test("a job before the call under a config differing elsewhere doesn't refuse", async () => {
+    const app = setup();
+    const { t, secrets, inAction } = app;
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+    );
+    // A job under a newer config: vault's key the same, its credentials
+    // handle another, and one more keyring declared.
+    const other: SecretsOptions = {
+      keyrings: {
+        ...options().keyrings,
+        vault: kms(ARN, { action: credentialsAction }, true),
+        spare: { kek: "env" },
+      },
+    };
+    await kekRotationNow(app, other, "vault");
+    later();
+    expect(await inAction((ctx) => secrets.rotateGroup(ctx, ref))).toEqual({
+      dekVersion: 2,
+    });
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: ARN,
+    });
+  });
+
+  test("a job started before the call, under its config, doesn't refuse", async () => {
+    const app = setup();
+    const { t, fake, component, inAction, inMutation } = app;
+    await inAction((ctx) =>
+      client(component).put(ctx, {
+        ...ref,
+        name: "a",
+        value: "v-a",
+        keyring: "vault",
+      }),
+    );
+    later();
+    // The key changes to NEXT_ARN and its job starts; its pages run while
+    // the rotation, under the same config, is between read and swap.
+    const next = client(component, NEXT_ARN);
+    await inMutation((ctx) => next.rotateKek(ctx, { keyring: "vault" }));
+    later();
+    hookKms(fake, "generate", () => runJobs(t));
+    fake.calls.length = 0;
+    // The swap sees the job's re-wrap, reads the group again and makes the
+    // DEK again, under NEXT_ARN.
+    expect(await inAction((ctx) => next.rotateGroup(ctx, ref))).toEqual({
+      dekVersion: 2,
+    });
+    expect(ops(fake).filter(([op]) => op === "GenerateDataKey")).toEqual([
+      ["GenerateDataKey", NEXT_ARN],
+      ["GenerateDataKey", NEXT_ARN],
+    ]);
+    const { groups, jobs } = await tables(t);
+    expect(groups.map((g) => [g.kek.keyArn, g.dekVersion])).toEqual([
+      [NEXT_ARN, 2],
+    ]);
+    expect(jobs).toEqual([expect.objectContaining({ finished: true })]);
+  });
+
+  test("a call under a config older than a finished job, naming the old key, is refused", async () => {
+    const app = setup();
+    const { t, component, secrets, inAction } = app;
+    await inAction(async (ctx) => {
+      await secrets.put(ctx, {
+        ...ref,
+        name: "a",
+        value: "v-a",
+        keyring: "vault",
+      });
+      await secrets.put(ctx, {
+        group: "other",
+        name: "a",
+        value: "v-o",
+        keyring: "app",
+      });
+    });
+    // The key changes to NEXT_ARN and its job runs to the end; then a
+    // stale deploy, still on ARN, calls.
+    later();
+    await kekRotationNow(app, options(NEXT_ARN), "vault");
+    later();
+    const stale = await inAction(async (ctx) => [
+      await outcome(secrets.rotateGroup(ctx, ref)),
+      await outcome(secrets.moveGroup(ctx, { group: "other", to: "vault" })),
+    ]);
+    for (const r of stale) {
+      expect(r).toMatchObject({ code: "invalid_argument", keyring: "vault" });
+      expect(r.message).toContain("with a key a later rotation replaced");
+    }
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: NEXT_ARN,
+    });
+    expect((await groupOf(t, undefined, "other"))?.keyring).toBe("app");
+    // Under the current config both go ahead.
+    const next = client(component, NEXT_ARN);
+    await inAction(async (ctx) => {
+      await next.rotateGroup(ctx, ref);
+      await next.moveGroup(ctx, { group: "other", to: "vault" });
+    });
+    expect(
+      (await tables(t)).groups.map((g) => [g.group, g.kek.keyArn]),
+    ).toEqual([
+      [ref.group, NEXT_ARN],
+      ["other", NEXT_ARN],
+    ]);
+  });
+
+  test("env keyrings: a KEK rotation during the call refuses it, whatever its config", async () => {
+    // The component on its own, with env keyrings `app` and `spare`; the
+    // jobs run under a config that declares one more keyring.
+    const spare1 = `spare:1:${toBase64(KEKS.v3)}`;
+    vi.stubEnv("SECRETS_KEKS", `${keks(1)},${spare1}`);
+    const t = convexTest(schema, componentModules);
+    const mine = await buildConfig({
+      keyrings: { app: { kek: "env" }, spare: { kek: "env" } },
+    });
+    const theirs = await buildConfig({
+      keyrings: {
+        app: { kek: "env" },
+        spare: { kek: "env" },
+        extra: { kek: "env" },
+      },
+    });
+    expect(theirs.hash).not.toBe(mine.hash);
+    await t.action(api.secrets.putAction, {
+      ...mine,
+      ...ref,
+      name: "a",
+      value: "v-a",
+      keyring: "app",
+    });
+    /** Adds `entry` to `SECRETS_KEKS` and rotates `keyring` under `theirs`. */
+    const rotate = async (entries: string, keyring: string) => {
+      later();
+      vi.stubEnv("SECRETS_KEKS", entries);
+      await t.mutation(api.rotation.rotateKek, { ...theirs, keyring });
+      await runJobs(t);
+    };
+    // `app` gets a version 2, and its KEK rotation runs, during the DEK
+    // rotation; then `spare` gets a version 2 during the move.
+    let armed: "app" | "spare" | null = "app";
+    registerProvider("env", {
+      ...envProvider,
+      async generate(pc, b) {
+        const made = await envProvider.generate(pc, b);
+        if (armed === "app") {
+          armed = null;
+          await rotate(`${keks(1, 2)},${spare1}`, "app");
+        }
+        return made;
+      },
+      async wrap(pc, b, dek) {
+        const wrapped = await envProvider.wrap(pc, b, dek);
+        if (armed === "spare") {
+          armed = null;
+          await rotate(
+            `${keks(1, 2)},${spare1},spare:2:${toBase64(KEKS.v1)}`,
+            "spare",
+          );
+        }
+        return wrapped;
+      },
+    });
+    const refusal = async (p: Promise<unknown>) => {
+      const e = fromConvexError(
+        await p.then(
+          () => null,
+          (err: unknown) => err,
+        ),
+      );
+      if (!(e instanceof SecretsError)) throw e;
+      return { code: e.code, keyring: e.keyring, message: e.message };
+    };
+    const group = () => t.run((ctx) => ctx.db.query("groups").first());
+    const before = await group();
+    expect(
+      await refusal(t.action(api.rotation.rotateGroup, { ...mine, ...ref })),
+    ).toMatchObject({ code: "invalid_argument", keyring: "app" });
+    // Where the job put it: version 2, its DEK unchanged.
+    expect(await group()).toMatchObject({
+      keyring: "app",
+      kek: { kind: "env", version: 2 },
+      dekVersion: before?.dekVersion,
+    });
+    armed = "spare";
+    const moved = await refusal(
+      t.action(api.rotation.moveGroup, { ...mine, ...ref, to: "spare" }),
+    );
+    expect(armed).toBe(null);
+    expect(moved).toMatchObject({ code: "invalid_argument", keyring: "spare" });
+    expect(moved.message).toContain("was rotated during this call");
+    expect((await group())?.keyring).toBe("app");
+    // Called again, each goes ahead under the new versions.
+    expect(
+      await t.action(api.rotation.rotateGroup, { ...mine, ...ref }),
+    ).toEqual({ dekVersion: (before?.dekVersion ?? 0) + 1 });
+    await t.action(api.rotation.moveGroup, { ...mine, ...ref, to: "spare" });
+    expect((await group())?.kek).toEqual({ kind: "env", version: 2 });
+    expect((await group())?.keyring).toBe("spare");
+    expect(await t.query(api.secrets.get, { ...ref, name: "a" })).toMatchObject(
+      { ok: true, value: "v-a" },
+    );
   });
 });

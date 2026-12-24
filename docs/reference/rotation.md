@@ -98,13 +98,14 @@ Gives one group a new DEK: made by its keyring under the key new wraps use, ever
 **Errors:**
 
 - `not_found`: the group doesn't exist.
-- `invalid_argument`: a bad name, or the group changed (a put or delete landed) 3 times while it was being rotated: call it again.
+- `invalid_argument`: a bad name; the group changed (a put or delete landed) 3 times while it was being rotated; a `rotateKek` job of the keyring started or resumed while it ran; or the call's config is older than that job's and declares the keyring with another key. Nothing changed: call it again (with the current config).
 - `key_unavailable`, `integrity`, `access_denied`, `kms_unavailable`, `credentials_failed`: as in [Errors](../errors.md).
 
 **Behaviour:**
 
 - A key released before the rotation no longer opens the group's values: `openSealed` refuses it with `integrity`, and the worker needs a new release. That is how to cut a worker whose key leaked off from future values; the leaked values themselves must still be changed at their source.
 - A failed rotation changed nothing; call it again.
+- It never puts a group back under a key a KEK rotation moved it off. Its swap reads the keyring's latest `rotateKek` job and refuses when that job started or resumed after the call began (any keyring kind, any config), or when the job runs under another config that declares the keyring with another key (its kind and KMS `keyId`; credentials handles don't count, and env declarations name no key) and took it after the call's config was first seen. A call under a config newer than the latest job goes ahead. A tenant's own key from the credentials callback isn't in the config, so only the first condition covers it. A config changed from key A to B and back to A refuses calls under A until `rotateKek` runs under A.
 - Records a `dek_rotated` event.
 
 **See also:** [Rotation](../rotation.md#rotating-a-groups-dek).
@@ -130,13 +131,14 @@ Moves a group to keyring `to`: its DEK is unwrapped under its own keyring and wr
 **Errors:**
 
 - `not_found`: the group doesn't exist.
-- `invalid_argument`: a bad name, an undeclared keyring, the group is already under `to`, or it changed 3 times during the move: call it again.
+- `invalid_argument`: a bad name, an undeclared keyring, the group is already under `to`, it changed 3 times during the move, a `rotateKek` job of `to` started or resumed while it ran, or the call's config is older than that job's and declares `to` with another key. Nothing changed: call it again (with the current config).
 - `key_unavailable`, `integrity`, `access_denied`, `kms_unavailable`, `credentials_failed`: as in [Errors](../errors.md), from either keyring.
 
 **Behaviour:**
 
 - Both keyrings stay declared during the move, each with its own credentials callback, so a move between KMS keys in different AWS accounts needs no cross-account key policy.
 - A key released before the move still opens the group's values.
+- It never wraps under a key a KEK rotation of `to` has moved `to`'s groups off: the same check as [`rotateGroup`](#rotategroup)'s, on `to`.
 - Records a `group_moved` event naming the new keyring.
 
 **Example:**

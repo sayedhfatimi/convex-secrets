@@ -63,6 +63,12 @@ export default defineSchema({
     error: v.optional(v.string()),
     finished: v.boolean(),
     startedAt: v.number(),
+    /**
+     * When the job took its current config: its start, or its last resume
+     * (`startedAt` stays the first start). Absent on a job from before it
+     * was kept: `startedAt` then.
+     */
+    configAt: v.optional(v.number()),
     finishedAt: v.optional(v.number()),
   }).index("by_keyring_finished", ["keyring", "finished"]),
 });
