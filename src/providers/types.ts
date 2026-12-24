@@ -59,18 +59,6 @@ export interface KekProvider {
     w: WrappedDek,
   ): Promise<Uint8Array>;
   /**
-   * Re-wraps under `targetKeyArn` without the DEK leaving the provider (KMS
-   * ReEncrypt); only when source and target share region and account. The
-   * component never calls it: KEK rotation uses `rekey`. It stays on the
-   * port as the KMS provider's own helper, tested on its own.
-   */
-  rewrap?(
-    pc: ProviderContext,
-    b: KekBinding,
-    w: WrappedDek,
-    targetKeyArn: string,
-  ): Promise<WrappedDek>;
-  /**
    * Re-wraps `w`'s DEK, unchanged, under the key new wraps of `b` would use
    * now (KEK rotation): env, the keyring's highest version; KMS, the key the
    * credentials name for the tenant with purpose `rewrap`, else the

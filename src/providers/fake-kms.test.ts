@@ -74,7 +74,11 @@ describe("fake KMS", () => {
     expect(wrapped.wrappedDek).not.toBe(made.wrappedDek);
     expect(await p.unwrap(pc, b, wrapped)).toEqual(made.dek);
 
-    const moved = await p.rewrap?.(pc, b, made, KEY2);
+    const moved = await p.rekey(
+      context({ decl: { ...decl, keyId: KEY2 } }),
+      b,
+      made,
+    );
     expect(moved?.kek).toEqual({ kind: "aws-kms", keyArn: KEY2 });
     expect(await p.unwrap(pc, b, moved as typeof made)).toEqual(made.dek);
 
