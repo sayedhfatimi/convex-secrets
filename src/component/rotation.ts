@@ -88,13 +88,17 @@ function reasonOf(e: unknown, at?: { tenant?: string; group: string }): string {
 
 /**
  * Starts re-wrapping every group of `keyring` under the key new wraps use
- * now, as a job: the keyring's unfinished job if it has one (its error
- * cleared, under this call's config), else a new one. Refused
+ * now, as a job: the keyring's unfinished job if it has one, else a new
+ * one. A resume starts the job over from its first page, under this call's
+ * config, its error cleared and its counts reset (groups already on the
+ * target are skipped, cheaply; a group listed unavailable is tried again
+ * and listed again only if it still fails), so a target changed since a
+ * page ran never leaves that page's groups behind. Refused
  * (`invalid_argument`, nothing written) when the call's config declares
  * the keyring with a key the latest job replaced (`keyReplaced`): a stale
- * deploy would move every group back. Schedules a page either way; a page
- * that finds another already advanced the job stops, so a job never runs
- * twice over.
+ * deploy would move every group back. Schedules a page under the job's
+ * new `run`; a page of an earlier run stops at its next write, so a resume
+ * never leaves two pages of the job running on.
  */
 export const rotateKek = mutation({
   args: { ...configArgs, keyring: v.string() },
@@ -116,18 +120,27 @@ export const rotateKek = mutation({
       const open = latest?.finished === false ? latest : null;
       const now = Date.now();
       let jobId: Id<"jobs">;
+      let run: number;
       if (open !== null) {
         jobId = open._id;
+        run = (open.run ?? 0) + 1;
         await ctx.db.patch(jobId, {
           configHash: a.hash,
           configAt: now,
+          run,
+          cursor: undefined,
+          done: 0,
+          unavailable: [],
+          unavailableCount: 0,
           error: undefined,
         });
       } else {
+        run = 0;
         jobId = await ctx.db.insert("jobs", {
           kind: "rotateKek",
           keyring: a.keyring,
           configHash: a.hash,
+          run,
           done: 0,
           unavailable: [],
           unavailableCount: 0,
@@ -136,22 +149,22 @@ export const rotateKek = mutation({
           configAt: now,
         });
       }
-      await ctx.scheduler.runAfter(0, internal.rotation.page, { jobId });
+      await ctx.scheduler.runAfter(0, internal.rotation.page, { jobId, run });
       return { jobId };
     }),
 });
 
 /**
- * The job's keyring, cursor, config and config hash, for a page; null when
- * gone or finished.
+ * The job's keyring, cursor, config and config hash, for a page of `run`;
+ * null when gone, finished or on another run.
  */
 export const pageStart = internalQuery({
-  args: { jobId: v.id("jobs") },
-  handler: (ctx, { jobId }) =>
+  args: { jobId: v.id("jobs"), run: v.number() },
+  handler: (ctx, { jobId, run }) =>
     // A config never recorded is `not_found`, as the page's error.
     boundary(async () => {
       const job = await ctx.db.get(jobId);
-      if (job === null || job.finished) return null;
+      if (job === null || job.finished || (job.run ?? 0) !== run) return null;
       return {
         keyring: job.keyring,
         cursor: job.cursor ?? null,
@@ -188,16 +201,22 @@ export const groupById = internalQuery({
 });
 
 /**
- * Where a page stands: its job, the config hash it runs under and the
- * cursor it started from. Its writes land only while the job is still
- * there, unfinished, under that config and at that cursor; otherwise the
- * page was superseded (the job resumed under another config, or another
- * page moved it on) and it stops with nothing more written.
+ * Where a page stands: its job, the job's run it belongs to, the config
+ * hash it runs under and the cursor it started from. Its writes land only
+ * while the job is still there, unfinished, on that run, under that config
+ * and at that cursor; otherwise the page was superseded (the job resumed,
+ * or another page moved it on) and it stops with nothing more written.
  */
-type PageAt = { jobId: Id<"jobs">; hash: string; from: string | null };
+type PageAt = {
+  jobId: Id<"jobs">;
+  run: number;
+  hash: string;
+  from: string | null;
+};
 
 const vPageAt = {
   jobId: v.id("jobs"),
+  run: v.number(),
   hash: v.string(),
   from: v.union(v.string(), v.null()),
 };
@@ -205,11 +224,12 @@ const vPageAt = {
 /** Whether the page at `at` is still the job's current one. */
 function current(
   job: Doc<"jobs"> | null,
-  at: { hash: string; from: string | null },
+  at: { run: number; hash: string; from: string | null },
 ): job is Doc<"jobs"> {
   return (
     job !== null &&
     !job.finished &&
+    (job.run ?? 0) === at.run &&
     job.configHash === at.hash &&
     (job.cursor ?? null) === at.from
   );
@@ -221,18 +241,22 @@ function current(
  * failure of the page as a whole (the config, KMS unavailable, anything not
  * about one group) writes the job's `error` and leaves it unfinished, to be
  * resumed by `rotateKek`. A page superseded meanwhile stops at once,
- * writing nothing more. Its args are the job id only.
+ * writing nothing more. Its args are the job id and run only: no config,
+ * no key.
  */
 export const page = internalAction({
-  args: { jobId: v.id("jobs") },
+  args: { jobId: v.id("jobs"), run: v.number() },
   returns: v.null(),
-  handler: async (ctx, { jobId }) => {
+  handler: async (ctx, { jobId, run }) => {
     let at: PageAt | undefined;
     let processing: GroupRow | undefined;
     try {
-      const start = await ctx.runQuery(internal.rotation.pageStart, { jobId });
+      const start = await ctx.runQuery(internal.rotation.pageStart, {
+        jobId,
+        run,
+      });
       if (start === null) return null;
-      at = { jobId, hash: start.hash, from: start.cursor };
+      at = { jobId, run, hash: start.hash, from: start.cursor };
       const groups = await ctx.runQuery(internal.rotation.groupsPage, {
         keyring: start.keyring,
         cursor: start.cursor,
@@ -275,6 +299,7 @@ export const page = internalAction({
     } catch (e) {
       await ctx.runMutation(internal.rotation.fail, {
         jobId,
+        run,
         ...(at === undefined ? {} : { hash: at.hash, from: at.from }),
         error: reasonOf(e, processing),
       });
@@ -400,6 +425,7 @@ export const advance = internalMutation({
     if (!a.isDone) {
       await ctx.scheduler.runAfter(0, internal.rotation.page, {
         jobId: a.jobId,
+        run: a.run,
       });
     }
     return true;
@@ -408,12 +434,14 @@ export const advance = internalMutation({
 
 /**
  * Writes a failed page's error to the job, which stays unfinished; ignored
- * when the page no longer holds the job (`hash` and `from`, known once the
- * page has read the job; a page that failed before that writes it anyway).
+ * when the page no longer holds the job: another run, or (`hash` and
+ * `from`, known once the page has read the job) another config or cursor.
+ * A page of the job's run that failed before reading it writes it anyway.
  */
 export const fail = internalMutation({
   args: {
     jobId: v.id("jobs"),
+    run: v.number(),
     hash: v.optional(v.string()),
     from: v.optional(v.union(v.string(), v.null())),
     error: v.string(),
@@ -421,10 +449,10 @@ export const fail = internalMutation({
   returns: v.null(),
   handler: async (ctx, a) => {
     const job = await ctx.db.get(a.jobId);
-    if (job === null || job.finished) return null;
+    if (job === null || job.finished || (job.run ?? 0) !== a.run) return null;
     if (
       a.hash !== undefined &&
-      !current(job, { hash: a.hash, from: a.from ?? null })
+      !current(job, { run: a.run, hash: a.hash, from: a.from ?? null })
     ) {
       return null;
     }

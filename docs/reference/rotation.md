@@ -24,7 +24,7 @@ Starts re-wrapping every group of `keyring` under the key new wraps use now: an 
 
 **Behaviour:**
 
-- A keyring has at most one unfinished job. Calling `rotateKek` while one exists resumes it (under this call's config, with its error cleared) and returns its id, so a job that stopped on an outage is resumed by calling again.
+- A keyring has at most one unfinished job. Calling `rotateKek` while one exists resumes it and returns its id, so a job that stopped on an outage is resumed by calling again. A resume starts the job over from its first page under this call's config, its error cleared and its counts reset: groups already on the target are skipped, so a target changed since the job stopped reaches every group. A page still running from before the resume stops at its next write.
 - It refuses a stale config, rather than move every group back under a key the latest job moved them off: the same key check as [`rotateGroup`](#rotategroup)'s second condition. A key never seen before is a newer config, and goes ahead.
 - Each page re-wraps at most 100 groups, one page at a time. A group already under the target key is skipped; a group it can't reach (its key version missing from `SECRETS_KEKS`, its KMS key disabled) is listed in the job's `unavailable` with the reason, never skipped silently, and the job goes on.
 - A failure of a whole page (KMS unavailable, a config error) writes the job's `error` and leaves it unfinished.
@@ -65,7 +65,7 @@ A rotation job's progress. Any `ctx`; from a query it is reactive.
 - `args` (`{ jobId: string }`), required:
   - `jobId` (`string`), required. What `rotateKek` returned.
 
-**Returns:** `Promise<JobStatus | null>`: the [`JobStatus`](types.md#jobstatus), or `null` for an id that names no job. `done` counts groups re-wrapped or already on target; `unavailable` lists the first 50 groups the job couldn't reach and `unavailableCount` counts them all; `finished` is true once every page ran.
+**Returns:** `Promise<JobStatus | null>`: the [`JobStatus`](types.md#jobstatus), or `null` for an id that names no job. `done` counts groups re-wrapped or already on target; `unavailable` lists the first 50 groups the job couldn't reach and `unavailableCount` counts them all; a resume resets all three, and they count from its first page; `finished` is true once every page ran.
 
 **Example:**
 

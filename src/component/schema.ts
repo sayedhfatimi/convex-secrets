@@ -81,6 +81,12 @@ export default defineSchema({
      * was kept: `startedAt` then.
      */
     configAt: v.optional(v.number()),
+    /**
+     * Counts the job's resumes: each starts it over as a new run, and a
+     * page of an earlier run writes nothing more. Absent on a job from
+     * before it was kept: 0 then.
+     */
+    run: v.optional(v.number()),
     finishedAt: v.optional(v.number()),
   }).index("by_keyring_finished", ["keyring", "finished"]),
 });
