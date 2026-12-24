@@ -960,6 +960,67 @@ describe("KEK rotation jobs under races", () => {
 });
 
 describe("DEK rotation", () => {
+  test("a failed rotateGroup zeroes no key still in use", async () => {
+    const { t, secrets, inAction } = setup();
+    await inAction(async (ctx) => {
+      for (const name of ["a", "b", "c", "d"]) {
+        await secrets.put(ctx, {
+          ...ref,
+          name,
+          value: `v-${name}`,
+          keyring: "app",
+        });
+      }
+    });
+    // The first secret no longer opens.
+    await inComponent(t, async (ctx) => {
+      const db = ctx.db as unknown as {
+        query: (table: string) => {
+          collect: () => Promise<{ _id: string; name: string }[]>;
+        };
+        patch: (id: string, v: Record<string, unknown>) => Promise<void>;
+      };
+      const a = (await db.query("secrets").collect()).find(
+        (r) => r.name === "a",
+      );
+      await db.patch(a?._id as string, { ciphertext: "v1.AAAA.AAAA" });
+    });
+    // Every key WebCrypto imports, as the bytes it was handed.
+    const subtle = globalThis.crypto.subtle;
+    const imported: Uint8Array[] = [];
+    const importKey = subtle.importKey.bind(subtle);
+    vi.spyOn(subtle, "importKey").mockImplementation(((
+      format: "raw",
+      keyData: BufferSource,
+      ...rest: [AlgorithmIdentifier, boolean, KeyUsage[]]
+    ) => {
+      imported.push(
+        new Uint8Array(
+          ArrayBuffer.isView(keyData)
+            ? keyData.buffer.slice(
+                keyData.byteOffset,
+                keyData.byteOffset + keyData.byteLength,
+              )
+            : keyData,
+        ),
+      );
+      return importKey(format, keyData, ...rest);
+    }) as typeof subtle.importKey);
+    try {
+      const failed = await inAction((ctx) =>
+        outcome(secrets.rotateGroup(ctx, ref)),
+      );
+      expect(failed.code).toBe("integrity");
+      // Let any sibling seal still running finish.
+      vi.useRealTimers();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(imported.length).toBeGreaterThan(0);
+      expect(imported.filter((k) => k.every((b) => b === 0))).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   test("dek rotation changes dekVersion and old released key fails", async () => {
     const { t, secrets, inAction, inQuery } = setup();
     await inAction(async (ctx) => {

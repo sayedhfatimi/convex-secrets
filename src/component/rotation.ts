@@ -582,10 +582,10 @@ export const rotateGroup = action({
               actionContext(ctx, a.config, row.keyring, row.kek.kind, row),
               bindingOf(row),
             );
-            return await withDek(made.dek, async (dek) => ({
-              wrappedDek: made.wrappedDek,
-              kek: made.kek,
-              secrets: await Promise.all(
+            return await withDek(made.dek, async (dek) => {
+              // Every open and seal settles before either key is zeroed
+              // (`withDek`): a rejection mustn't leave siblings using one.
+              const settled = await Promise.allSettled(
                 secrets.map(async (s) => ({
                   id: s.id,
                   ciphertext: await sealValue(
@@ -594,8 +594,18 @@ export const rotateGroup = action({
                     await openSecret(old, row, s),
                   ),
                 })),
-              ),
-            }));
+              );
+              const resealed: { id: Id<"secrets">; ciphertext: string }[] = [];
+              for (const r of settled) {
+                if (r.status === "rejected") throw r.reason;
+                resealed.push(r.value);
+              }
+              return {
+                wrappedDek: made.wrappedDek,
+                kek: made.kek,
+                secrets: resealed,
+              };
+            });
           },
         );
         const dekVersion: number | null = await ctx.runMutation(
