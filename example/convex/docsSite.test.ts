@@ -273,6 +273,17 @@ describe("the AWS KMS keyring's status", () => {
     expect(bad).toEqual([]);
   });
 
+  test("Verified live's Not proven live section names every caveat", () => {
+    const page = prose(pages["../../docs/verified-live.md"] ?? "");
+    const start = page.search(/^## Not proven live$/m);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const rest = page.slice(start + "## Not proven live".length);
+    const next = rest.search(/^#{1,2} /m);
+    const section = (next < 0 ? rest : rest.slice(0, next)).toLowerCase();
+    const missing = NOT_PROVEN.filter((caveat) => !section.includes(caveat));
+    expect(missing).toEqual([]);
+  });
+
   test("Verified live records the live run: its date, its commit and what it didn't prove", () => {
     const page = pages["../../docs/verified-live.md"] ?? "";
     expect(page).not.toMatch(/has not run yet/);

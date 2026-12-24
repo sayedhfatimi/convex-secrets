@@ -2,7 +2,7 @@
 
 A KMS keyring wraps each group's data key (DEK) with an AWS KMS key, which never leaves AWS. This page covers the key, the key policy, a least-privilege IAM policy for each operation, the encryption context the component sends, the credentials callback, per-tenant keys, and how KMS's refusals and outages surface.
 
-**Status: the AWS KMS keyring is supported, live-tested against AWS KMS on 2026-12-24.** Its live test ran from a deployed component against real KMS in `us-east-1`: a round trip, IAM refusals by a context value and by an alias ARN, KEK rotation by `ReEncrypt`, moves, a release and CloudTrail. Not proven live: moves across AWS accounts, KEK rotation across regions or accounts, throttling, Multi-Region keys and per-tenant keys, which are unit-tested against the fake KMS. [Verified live, and what is not yet](verified-live.md) lists what was proven and the rest of what wasn't.
+**Status: the AWS KMS keyring is supported, live-tested against AWS KMS on 2026-12-24.** Its live test ran from a deployed component against real KMS in `us-east-1`: a round trip, IAM refusals by a context value and by an alias ARN, KEK rotation by `ReEncrypt`, moves, a release and CloudTrail. Not proven live: moves across AWS accounts, not tested across accounts (the same code as a move within one, with a second callback); and KEK rotation across regions or accounts, throttling, Multi-Region keys and per-tenant keys, which are unit-tested against the fake KMS. [Verified live, and what is not yet](verified-live.md) lists what was proven and the rest of what wasn't.
 
 ## How the component calls KMS
 
@@ -123,7 +123,7 @@ Every call for a group carries this encryption context, and the same context wra
 | your keys    | the keyring's fixed `context` entries    |
 
 - **Identifiers only.** KMS writes the context in plain text to CloudTrail, so it holds names your app chose, never a value. Choose group names and tenants that are ids, not personal data.
-- **A refused call is logged without its context.** CloudTrail records a call KMS refused (`AccessDenied`) with no request parameters, so it doesn't show which group or tenant the refusal was for; the `access_denied` error your app gets names the keyring ([Verified live](verified-live.md#step-6-cloudtrail)).
+- **A refused call may be logged without its context.** In the live test, CloudTrail logged the four `GenerateDataKey` calls KMS refused (`AccessDenied`) with no request parameters, so they didn't show which group or tenant each refusal was for; the `access_denied` error your app gets names the keyring ([Verified live](verified-live.md#step-6-cloudtrail)).
 - **The `cs:` keys are the component's own**: a fixed `context` key may not start with `cs:` in any letter case, `$` or `_`, and no two may differ only by case, since IAM matches context key names case-insensitively. At most 8 fixed entries, each key and value at most 128 characters.
 - **Fixed values must stay the same for the life of the data.** A DEK wrapped under one context can't be unwrapped under another, so changing a fixed value makes every group under the keyring unreadable, with `integrity`, until it is changed back. To change one, declare a new keyring with the new context and move the groups ([Rotation](rotation.md#moving-a-group-to-another-keyring)).
 
