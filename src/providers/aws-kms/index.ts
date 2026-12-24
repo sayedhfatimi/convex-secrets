@@ -1,4 +1,4 @@
-import { fromBase64, toBase64 } from "../../crypto/bytes.js";
+import { constantTimeEqual, fromBase64, toBase64 } from "../../crypto/bytes.js";
 import {
   SecretsError,
   type SecretsErrorFields,
@@ -11,7 +11,13 @@ import {
   type KeyringConfig,
   type Purpose,
 } from "../../shared/types.js";
-import type { KekProvider, ProviderContext, WrappedDek } from "../types.js";
+import { CheckSteps, sealAndOpen } from "../check.js";
+import {
+  CHECK_GROUP,
+  type KekProvider,
+  type ProviderContext,
+  type WrappedDek,
+} from "../types.js";
 import { kmsCall } from "./api.js";
 import type { AwsKeys, KmsOp } from "./sign.js";
 
@@ -374,22 +380,168 @@ export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
       }
     },
 
-    /** Built by Task 10 (credentials, DescribeKey, round trip, latency, causes). */
+    /**
+     * The keyring's readiness: the credentials (purpose `check`, asked about
+     * the declared `keyId`), DescribeKey on that key (state, usage and spec;
+     * refused, a note, since the round trip proves them), then a round trip
+     * for the probe group under the keyring's context: GenerateDataKey,
+     * Decrypt pinned to the ARN it answered with, a probe sealed and opened.
+     * Nothing is stored. It stops at the first failed step; a refusal's
+     * ranked `causes` come with it. `latencyMs` is the KMS round trip.
+     * Per-tenant keys from the credentials are not probed.
+     */
     async check(pc) {
-      return {
+      const steps = new CheckSteps();
+      const b: KekBinding = { group: CHECK_GROUP, keyring: pc.keyring };
+      let causes: string[] | undefined;
+      let latencyMs: number | undefined;
+      const report = () => ({
         keyring: pc.keyring,
-        kind: "aws-kms",
-        ok: false,
-        steps: [
-          {
-            step: "check",
-            ok: false,
-            detail: "the KMS check is not built yet",
-          },
-        ],
+        kind: "aws-kms" as const,
+        ok: steps.ok,
+        ...(latencyMs === undefined ? {} : { latencyMs }),
+        steps: steps.steps,
+        ...(causes === undefined ? {} : { causes }),
+      });
+      const failed = (step: string, e: unknown) => {
+        steps.fail(step, e);
+        if (e instanceof SecretsError && e.causes !== undefined) {
+          causes = [...e.causes];
+        }
+        return report();
       };
+
+      let decl: ReturnType<typeof kmsDecl>;
+      let creds: Creds;
+      try {
+        decl = kmsDecl(pc, b);
+        creds = await askCredentials(pc, b, "check", decl.keyId);
+      } catch (e) {
+        return failed("credentials", e);
+      }
+      steps.hide(creds.accessKeyId);
+      steps.hide(creds.secretAccessKey);
+      steps.hide(creds.sessionToken);
+      const keyId = decl.keyId;
+      steps.pass(
+        "credentials",
+        `returned for key ${keyId}; per-tenant keys are not probed`,
+      );
+
+      try {
+        const reply = await call(pc, b, creds, keyId, "DescribeKey", {
+          KeyId: keyId,
+        });
+        steps.pass("describe key", describeKeyDetail(reply, keyId, b));
+      } catch (e) {
+        if (!(e instanceof SecretsError && isAccessDenied(e))) {
+          return failed("describe key", e);
+        }
+        steps.pass("describe key", DESCRIBE_DENIED);
+      }
+
+      let dek: Uint8Array | undefined;
+      let back: Uint8Array | undefined;
+      try {
+        const context = encryptionContext(b, decl);
+        const started = pc.now();
+        let wrapped: WrappedDek;
+        try {
+          const reply = await call(pc, b, creds, keyId, "GenerateDataKey", {
+            KeyId: keyId,
+            KeySpec: "AES_256",
+            EncryptionContext: context,
+          });
+          dek = dekOf(reply, "GenerateDataKey", b);
+          steps.hide(dek);
+          wrapped = {
+            wrappedDek: blobOf(reply, "CiphertextBlob", "GenerateDataKey", b),
+            kek: {
+              kind: "aws-kms",
+              keyArn: keyArnOf(reply, "GenerateDataKey", b),
+            },
+          };
+        } catch (e) {
+          return failed("generate data key", e);
+        }
+        const arn = storedArn(wrapped, b);
+        steps.pass("generate data key", `under ${arn}`);
+
+        try {
+          const reply = await call(pc, b, creds, arn, "Decrypt", {
+            CiphertextBlob: wrapped.wrappedDek,
+            EncryptionContext: context,
+            KeyId: arn,
+          }).catch((e: unknown) => asIntegrity(e, b));
+          back = dekOf(reply, "Decrypt", b);
+          if (!constantTimeEqual(back, dek)) throw wrappedDekIntegrityFailed(b);
+        } catch (e) {
+          return failed("decrypt (pinned)", e);
+        }
+        latencyMs = Math.max(0, pc.now() - started);
+        steps.pass("decrypt (pinned)", `pinned to ${arn}`);
+
+        try {
+          await sealAndOpen(dek, pc.keyring, steps);
+        } catch (e) {
+          return failed("seal and open", e);
+        }
+        steps.pass("seal and open");
+        return report();
+      } finally {
+        dek?.fill(0);
+        back?.fill(0);
+      }
     },
   };
+}
+
+/** The describe-key note when DescribeKey is refused: not a failure. */
+const DESCRIBE_DENIED =
+  "DescribeKey not allowed; usage and spec inferred from the round trip";
+
+/** Whether `e` is KMS's AccessDeniedException itself (not a credentials refusal). */
+function isAccessDenied(e: SecretsError): boolean {
+  return (
+    e.code === "access_denied" && e.message.includes("(AccessDeniedException)")
+  );
+}
+
+/**
+ * DescribeKey's answer as the step's detail: the key's ARN, state, usage
+ * and spec. `key_unavailable` unless it is an enabled symmetric encryption
+ * key (as KMS's own `DisabledException` and `InvalidKeyUsageException` are).
+ */
+function describeKeyDetail(
+  reply: unknown,
+  keyId: string,
+  b: KekBinding,
+): string {
+  const m = (reply as { KeyMetadata?: Record<string, unknown> } | null)
+    ?.KeyMetadata;
+  const text = (x: unknown) =>
+    typeof x === "string"
+      ? x.replace(/[^A-Za-z0-9_:/.-]/g, "").slice(0, 256)
+      : "";
+  const arn = text(m?.Arn) || keyId;
+  const state = text(m?.KeyState) || "unknown";
+  const usage = text(m?.KeyUsage) || "unknown";
+  const spec = text(m?.KeySpec) || "unknown";
+  if (state !== "Enabled") {
+    throw new SecretsError(
+      "key_unavailable",
+      `KMS key ${arn} of keyring "${b.keyring}" is ${state}, not Enabled`,
+      fieldsOf(b),
+    );
+  }
+  if (usage !== "ENCRYPT_DECRYPT" || spec !== "SYMMETRIC_DEFAULT") {
+    throw new SecretsError(
+      "key_unavailable",
+      `KMS key ${arn} of keyring "${b.keyring}" has KeyUsage ${usage} and KeySpec ${spec}; it needs ENCRYPT_DECRYPT and SYMMETRIC_DEFAULT`,
+      fieldsOf(b),
+    );
+  }
+  return `${arn}: ${state}, ${usage}, ${spec}`;
 }
 
 /** The built-in `"aws-kms"` provider. */

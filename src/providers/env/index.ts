@@ -1,3 +1,4 @@
+import { constantTimeEqual } from "../../crypto/bytes.js";
 import { generateDek, unwrapDek, wrapDek } from "../../crypto/envelope.js";
 import {
   SecretsError,
@@ -5,7 +6,13 @@ import {
   wrappedDekIntegrityFailed,
 } from "../../shared/errors.js";
 import type { KekBinding } from "../../shared/types.js";
-import type { KekProvider, ProviderContext, WrappedDek } from "../types.js";
+import { CheckSteps, sealAndOpen } from "../check.js";
+import {
+  CHECK_GROUP,
+  type KekProvider,
+  type ProviderContext,
+  type WrappedDek,
+} from "../types.js";
 import { type Keks, parseKeks } from "./keks.js";
 
 /**
@@ -109,25 +116,49 @@ export const envProvider: KekProvider = {
     }
   },
 
-  /** The keys present; the component adds what only it can count. */
+  /**
+   * The keys present, their versions, and a round trip for the probe group:
+   * a new DEK wrapped under the highest version, unwrapped, and a probe
+   * sealed and opened under it; nothing stored. The component counts the
+   * groups needing a missing version (`missing`).
+   */
   async check(pc) {
+    const steps = new CheckSteps();
     const report = { keyring: pc.keyring, kind: "env" as const };
+    let versions: number[];
     try {
-      const versions = versionsOf(pc, pc.keyring, { keyring: pc.keyring });
-      return {
-        ...report,
-        ok: true,
-        versions: [...versions.keys()].sort((x, y) => x - y),
-        steps: [{ step: "keks present", ok: true }],
-      };
+      const present = versionsOf(pc, pc.keyring, { keyring: pc.keyring });
+      versions = [...present.keys()].sort((x, y) => x - y);
+      steps.pass("keks present");
     } catch (e) {
       if (!(e instanceof SecretsError)) throw e;
-      return {
-        ...report,
-        ok: false,
-        versions: [],
-        steps: [{ step: "keks present", ok: false, detail: e.message }],
-      };
+      steps.fail("keks present", e);
+      return { ...report, ok: false, versions: [], steps: steps.steps };
     }
+    steps.pass("versions", versions.join(", "));
+    const b: KekBinding = { group: CHECK_GROUP, keyring: pc.keyring };
+    let dek: Uint8Array | undefined;
+    try {
+      dek = await generateDek();
+      steps.hide(dek);
+      const back = await unwrap(pc, b, await wrap(pc, b, dek));
+      try {
+        if (!constantTimeEqual(back, dek)) throw wrappedDekIntegrityFailed(b);
+      } finally {
+        back.fill(0);
+      }
+      await sealAndOpen(dek, pc.keyring, steps);
+      steps.pass("round trip");
+    } catch (e) {
+      steps.fail("round trip", e);
+    } finally {
+      dek?.fill(0);
+    }
+    return { ...report, ok: steps.ok, versions, steps: steps.steps };
+  },
+
+  /** A group needs a missing version when its own isn't among those present. */
+  missing(report, kek) {
+    return kek.kind !== "env" || !(report.versions ?? []).includes(kek.version);
   },
 };

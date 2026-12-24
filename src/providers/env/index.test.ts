@@ -126,23 +126,40 @@ describe("envProvider", () => {
     expect(e).toMatchObject(b);
   });
 
-  test("check reports the versions present", async () => {
+  test("check reports the versions present and a round trip", async () => {
     expect(await envProvider.check(context(BOTH))).toEqual({
       keyring: "users",
       kind: "env",
       ok: true,
       versions: [1, 2],
-      steps: [{ step: "keks present", ok: true }],
+      steps: [
+        { step: "keks present", ok: true },
+        { step: "versions", ok: true, detail: "1, 2" },
+        { step: "round trip", ok: true },
+      ],
     });
+  });
+
+  test("a group needs a missing version unless its own is present", async () => {
+    const report = await envProvider.check(context(BOTH));
+    const missing = envProvider.missing;
+    expect(missing).toBeDefined();
+    expect(missing?.(report, { kind: "env", version: 2 })).toBe(false);
+    expect(missing?.(report, { kind: "env", version: 3 })).toBe(true);
+    const none = await envProvider.check(context(undefined));
+    expect(missing?.(none, { kind: "env", version: 1 })).toBe(true);
   });
 
   test("check reports why keys are not present", async () => {
     for (const [raw, detail] of [
-      [undefined, "SECRETS_KEKS is not set"],
-      [`system:1:${ONE}`, 'SECRETS_KEKS has no key for keyring "users"'],
+      [undefined, "key_unavailable: SECRETS_KEKS is not set"],
+      [
+        `system:1:${ONE}`,
+        'key_unavailable: SECRETS_KEKS has no key for keyring "users"',
+      ],
       [
         "users:1:short",
-        'SECRETS_KEKS entry 1 (keyring "users"): the key must be standard base64 of 32 bytes',
+        'invalid_argument: SECRETS_KEKS entry 1 (keyring "users"): the key must be standard base64 of 32 bytes',
       ],
     ] as const) {
       expect(await envProvider.check(context(raw))).toEqual({
