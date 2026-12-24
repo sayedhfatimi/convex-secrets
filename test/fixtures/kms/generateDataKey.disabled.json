@@ -2,6 +2,7 @@
   "status": 400,
   "body": {
     "__type": "DisabledException",
-    "message": "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab is disabled."
-  }
+    "message": "arn:aws:kms:us-east-1:111122223333:key/0987dcba-09fe-87dc-65ba-ab0987654321 is disabled."
+  },
+  "_source": "live, us-east-1, 2026-12-24, Task 5a (account redacted, blobs replaced by zero bytes; in this repo, key ids, key material ids and authorization ids also replaced by placeholders)"
 }

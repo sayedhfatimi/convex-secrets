@@ -3,5 +3,6 @@
   "body": {
     "__type": "KMSInternalException",
     "message": "The request was rejected because an internal exception occurred."
-  }
+  },
+  "_source": "assumed (not provoked live)"
 }

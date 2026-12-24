@@ -3,5 +3,6 @@
   "body": {
     "__type": "AccessDeniedException",
     "Message": "User: arn:aws:iam::111122223333:user/convex-secrets-app is not authorized to perform: kms:Decrypt on resource: arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab because no identity-based policy allows the kms:Decrypt action"
-  }
+  },
+  "_source": "assumed (not provoked live)"
 }

@@ -2,5 +2,6 @@
   "status": 400,
   "body": {
     "__type": "InvalidCiphertextException"
-  }
+  },
+  "_source": "live, us-east-1, 2026-12-24, Task 5a (account redacted, blobs replaced by zero bytes; in this repo, key ids, key material ids and authorization ids also replaced by placeholders)"
 }

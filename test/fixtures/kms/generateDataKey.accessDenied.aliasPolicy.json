@@ -1,0 +1,8 @@
+{
+  "status": 400,
+  "body": {
+    "Message": "User: arn:aws:iam::111122223333:user/convex-secrets-livetest is not authorized to perform: kms:GenerateDataKey on resource: arn:aws:kms:us-east-1:111122223333:key/0987dcba-09fe-87dc-65ba-ab0987654321 because no identity-based policy allows the kms:GenerateDataKey action. Go to https://us-east-1.console.aws.amazon.com/iam/home?region=us-east-1#/authorization-details/exampleauthorizationid001 for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: exampleauthorizationid001",
+    "__type": "AccessDeniedException"
+  },
+  "_source": "live, us-east-1, 2026-12-24, Task 5a (account redacted, blobs replaced by zero bytes; in this repo, key ids, key material ids and authorization ids also replaced by placeholders)"
+}
