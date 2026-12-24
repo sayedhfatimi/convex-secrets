@@ -59,7 +59,9 @@ const toEvent = ({
 /**
  * Events, newest first, a page at a time: everyone's, a tenant's, or a
  * group's. A group given without a tenant is the single-tenant group of that
- * name. `limit` is 1 to 200 (default 50); pass `cursor` back for the next page.
+ * name. `limit` is 1 to 200 (default 50). For the next page, pass a cursor back
+ * only with the same tenant/group filter that produced it; using it with
+ * another filter is not supported.
  */
 export const events = query({
   args: {
