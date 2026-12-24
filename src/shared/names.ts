@@ -157,11 +157,17 @@ const TARGET_PURPOSES: ReadonlySet<Purpose> = new Set<Purpose>([
 const isText = (x: unknown): x is string => typeof x === "string" && x !== "";
 
 // A credential with a control character in it, or with whitespace before
-// or after it (a pasted newline, a stray space), would only fail later at
-// AWS, as a signature mismatch that names nothing.
+// or after it (a pasted newline, a stray space), would fail signing with an
+// error that quotes it, or at AWS as a signature mismatch that names nothing.
 const SPOILED = /\p{Cc}|^\s|\s$/u;
 
-const isCredential = (x: unknown): x is string => isText(x) && !SPOILED.test(x);
+/**
+ * Whether `x` can be an AWS access key id, secret or session token: a
+ * non-empty string with no control character and no whitespace before or
+ * after it. The one rule `readCredentials` and the KMS provider share.
+ */
+export const isCredential = (x: unknown): x is string =>
+  isText(x) && !SPOILED.test(x);
 
 /**
  * A credentials callback's (non-null) answer for one call, checked, as the

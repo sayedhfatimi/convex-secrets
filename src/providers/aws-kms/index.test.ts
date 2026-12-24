@@ -336,6 +336,28 @@ describe("kmsProvider", () => {
     });
   });
 
+  test("rekey to a key in another account, same region, is Decrypt then Encrypt", async () => {
+    const OTHER_ACCOUNT_KEY =
+      "arn:aws:kms:us-east-1:444455556666:key/22223333-4444-5555-6666-777788889999";
+    const encrypted = fixture("encrypt.ok");
+    (encrypted.body as Record<string, string>).KeyId = OTHER_ACCOUNT_KEY;
+    const { fetch, sent } = recorder(["decrypt.ok", encrypted]);
+    const out = await kmsProvider.rekey(
+      { ...context(fetch), decl: { ...decl, keyId: OTHER_ACCOUNT_KEY } },
+      b,
+      { wrappedDek: "AAAA", kek: { kind: "aws-kms", keyArn: KEY } },
+    );
+    expect(sent.map((s) => [s.url, s.headers.get("x-amz-target")])).toEqual([
+      ["https://kms.us-east-1.amazonaws.com/", "TrentService.Decrypt"],
+      ["https://kms.us-east-1.amazonaws.com/", "TrentService.Encrypt"],
+    ]);
+    expect(bodyJson(sent[0]?.init as RequestInit).KeyId).toBe(KEY);
+    expect(bodyJson(sent[1]?.init as RequestInit).KeyId).toBe(
+      OTHER_ACCOUNT_KEY,
+    );
+    expect(out?.kek).toEqual({ kind: "aws-kms", keyArn: OTHER_ACCOUNT_KEY });
+  });
+
   test("rekey of a group already under the target makes no call", async () => {
     const { fetch, sent } = recorder([]);
     const out = await kmsProvider.rekey(context(fetch), b, {
