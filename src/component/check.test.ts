@@ -532,6 +532,31 @@ describe("check", () => {
     expect(describeKey?.detail).toContain("PendingDeletion");
   });
 
+  test("a multi-Region key in KeyState Updating passes, its groups not counted", async () => {
+    // KMS puts a multi-Region key in `Updating` while its primary Region
+    // changes; it stays usable throughout.
+    const { secrets, inAction } = setup({
+      describeKey: { KeyState: "Updating" },
+    });
+    for (const group of ["a", "b"]) {
+      await inAction((ctx) =>
+        secrets.put(ctx, { group, name: "n", value: "v", keyring: "vault" }),
+      );
+    }
+    const [r] = await inAction((ctx) =>
+      secrets.check(ctx, { keyring: "vault" }),
+    );
+    if (r === undefined) throw new Error("no report");
+    expect(r.ok).toBe(true);
+    expect(stepNames(r)).toEqual(KMS_STEPS);
+    expect(stepOf(r, "describe key")).toEqual({
+      step: "describe key",
+      ok: true,
+      detail: `${ARN}: Updating, ENCRYPT_DECRYPT, SYMMETRIC_DEFAULT`,
+    });
+    expect(r.groupsNeedingMissingVersions).toBeUndefined();
+  });
+
   test("wrong key usage or spec is key_unavailable", async () => {
     for (const describeKey of [
       { KeyUsage: "SIGN_VERIFY" },

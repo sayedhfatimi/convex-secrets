@@ -554,9 +554,17 @@ const DESCRIBE_DENIED =
 const unavailableKeys = new WeakMap<object, string>();
 
 /**
+ * The key states a key is usable in: `Enabled`, and `Updating`, which KMS
+ * gives a multi-Region key while its primary Region changes (it stays
+ * usable for cryptographic operations meanwhile).
+ */
+const USABLE_STATES: ReadonlySet<string> = new Set(["Enabled", "Updating"]);
+
+/**
  * DescribeKey's answer as the step's detail: the key's ARN, state, usage
- * and spec. `key_unavailable` unless it is an enabled symmetric encryption
- * key (as KMS's own `DisabledException` and `InvalidKeyUsageException` are).
+ * and spec. `key_unavailable` unless it is a symmetric encryption key in a
+ * usable state (as KMS's own `DisabledException` and
+ * `InvalidKeyUsageException` are).
  */
 function describeKeyDetail(
   reply: unknown,
@@ -573,7 +581,7 @@ function describeKeyDetail(
   const state = text(m?.KeyState) || "unknown";
   const usage = text(m?.KeyUsage) || "unknown";
   const spec = text(m?.KeySpec) || "unknown";
-  if (state !== "Enabled") {
+  if (!USABLE_STATES.has(state)) {
     throw new SecretsError(
       "key_unavailable",
       `KMS key ${arn} of keyring "${b.keyring}" is ${state}, not Enabled`,
