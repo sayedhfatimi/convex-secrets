@@ -8,13 +8,21 @@
  * @module
  */
 
+import type * as credentials from "../credentials.js";
+import type * as secrets from "../secrets.js";
+import type * as usage from "../usage.js";
+
 import type {
   ApiFromModules,
   FilterApi,
   FunctionReference,
 } from "convex/server";
 
-declare const fullApi: ApiFromModules<{}>;
+declare const fullApi: ApiFromModules<{
+  credentials: typeof credentials;
+  secrets: typeof secrets;
+  usage: typeof usage;
+}>;
 
 /**
  * A utility for referencing Convex functions in your app's public API.
