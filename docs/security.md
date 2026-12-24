@@ -7,11 +7,13 @@ This page says what the encryption protects against and, as plainly, what it doe
 - **A copy of the database without the keys.** A backup, an export, a snapshot or a leaked table holds ciphertexts and wrapped data keys only. Without the deployment's `SECRETS_KEKS`, or access to its KMS keys, they are useless.
 - **A ciphertext moved to another row.** Each value is bound to its tenant, group and name, and each wrapped data key to its tenant, group, keyring and key version (for KMS, through the encryption context). A ciphertext or wrapped key copied into another row, tenant, group or deployment fails with `integrity`; it never opens as the wrong secret ([Stored format](format.md#associated-data)).
 - **With KMS, one tenant's or instance's credentials opening another's,** where the IAM policy conditions on the encryption context (`cs:tenant`, or a fixed entry such as an instance id) ([AWS KMS](aws-kms.md#a-least-privilege-iam-policy)).
-- **With KMS, a stolen database together with a stolen copy of the environment's keys,** since a KMS key never leaves AWS: unwrapping needs live credentials that the IAM policy allows, and each use is in CloudTrail.
+- **With KMS, a stolen database together with a stolen `SECRETS_KEKS`** (or any other copy of an env keyring's keys), for the groups on KMS keyrings: a KMS key never leaves AWS, so unwrapping needs live AWS credentials that the IAM policy allows, and each use is in CloudTrail.
 
 ## What it doesn't protect against
 
 - **Anyone who can change the deployment's code or read its environment.** They can call the component like your app does, read `SECRETS_KEKS`, or read the AWS keys your credentials callback returns. Convex dashboard admins and anyone holding a deploy key are in this group. That is the boundary: the component keeps secrets from people who have the data but not the deployment.
+- **With KMS, a stolen database together with the AWS access keys your credentials callback returns.** Those keys unwrap as your deployment does, wherever they are used, until you revoke them in IAM. A copy of an environment that holds them (a `.env` file, a dump of the deployment's variables) is in this group too: revoke the keys when it leaks.
+- **A backup restored with a key you kept** ([Old keys and backups](#old-keys-and-backups)).
 - **A released key once it has left Convex.** Whoever holds it opens the group's values with no further check, until the group's data key is rotated ([Releasing keys](releasing-keys.md)).
 - **A value once your function has it.** What your code does with a value (logging it, returning it to a client, sending it to the wrong host) is your app's. The samples use values on the server only and return none.
 - **A malicious release of this package.** It runs inside your deployment with your keys. Pin the version with your lockfile, and read the changelog before upgrading.
@@ -21,12 +23,19 @@ This page says what the encryption protects against and, as plainly, what it doe
 ## What the component keeps, and never keeps
 
 - In its tables: ciphertexts, wrapped data keys, the key version or KMS key ARN that wrapped each, names, hints, times, events, rotation jobs and the non-secret keyring config (with each credentials callback as a function handle).
-- **Never**, in a table, a log line, an error, an event, a job or a scheduled function's arguments: a value, a data key, a key-encryption key or a credential. A data key exists unwrapped only in memory, for one call, and the component zeroes its buffers once done with them. KMS error text is scrubbed of the call's credentials; your callback's own error text is dropped.
+- **Never**, in a table, a log line, an error, an event, a job or a scheduled function's arguments: a value, a data key, a key-encryption key or a credential. A data key exists unwrapped only in memory, for one call, and the component zeroes its own buffers once done with them. That is best effort: a JavaScript runtime may hold other copies, and a released key or a value is a string, which can't be zeroed at all. KMS error text is scrubbed of the call's credentials; your callback's own error text is dropped.
 - AWS credentials are asked for on each KMS call and used for that call only.
 
 ## Randomness
 
 In a query or a mutation, `crypto.getRandomValues` is a stream seeded once per call from the backend's secure generator, and the seed is recorded with the call, so the call can be replayed. Only an action's `crypto.subtle.generateKey` draws from the system's generator. **That is why data keys are made only in actions**: by `generateKey` for an env keyring, by KMS `GenerateDataKey` for a KMS keyring, never by `getRandomValues`. A value's 96-bit nonce comes from `getRandomValues` wherever the put runs; in a mutation that is the seeded stream, which keeps nonces unique, and a nonce needn't be secret ([Reads and writes](reads-and-writes.md#why-a-data-key-is-made-only-in-an-action)).
+
+## Old keys and backups
+
+A KEK rotation (`rotateKek`) and a move (`moveGroup`) re-wrap a group's data key, but **keep the data key itself**, so every ciphertext stays as it was. A backup or export taken before them holds the data key wrapped under the old key: with the old key still around, that backup's wrapped data key opens the group's **current** ciphertexts too.
+
+- **To cut an old key off,** run `rotateKek` (or the move), then [`rotateGroup`](rotation.md#rotating-a-groups-dek) for each group, which gives it a new data key and re-encrypts its values (and invalidates every key released before), then retire the old key: remove its `SECRETS_KEKS` version, or disable and schedule deletion of the old KMS key. Only then does an old backup stop opening anything current.
+- **`deleteGroup` doesn't reach backups.** It removes the group's wrapped data key from the live tables, but a restored backup still holds it, and opens the group's old values while the key that wrapped it exists. Only retiring that key (the env version, or the KMS key: the tenant's own key, for crypto-shredding one tenant) shreds the backups.
 
 ## Released keys
 

@@ -50,7 +50,11 @@ export const rotation = internalQuery({
 });
 ```
 
-When the job is `finished` with `unavailableCount: 0`, every group is under the new key: an old env version can be removed from `SECRETS_KEKS`, and an old KMS key disabled, then (after a wait you choose) scheduled for deletion. Fix and resume first if any group was unavailable: a group still under a deleted key is lost.
+A job doesn't revisit the groups it listed as unavailable. Fix what made them unavailable (restore the version, re-enable the key, fix the policy), then, once the job is `finished`, call `rotateKek` again: the new job skips every group already on the target and retries the rest.
+
+When a job is `finished` with `unavailableCount: 0`, every group is under the new key: an old env version can be removed from `SECRETS_KEKS`, and an old KMS key disabled, then (after a wait you choose) scheduled for deletion. A group still under a deleted key is lost.
+
+**A KEK rotation keeps each data key**, so a backup taken before it holds the data keys wrapped under the old key, and with the old key kept, that backup opens the current ciphertexts. To cut the old key off as well, run `rotateGroup` for each group after the job (new data keys, values re-encrypted; it invalidates released keys), then retire the old key ([Security](security.md#old-keys-and-backups)).
 
 AWS's automatic yearly rotation of a KMS key needs none of this: KMS keeps the old key material under the same ARN.
 
@@ -95,6 +99,8 @@ export const moveToKms = internalAction({
   },
 });
 ```
+
+A move keeps the data key too: to cut the old keyring's key off from backups taken before the move, run `rotateGroup` after it, then retire the old key ([Security](security.md#old-keys-and-backups)).
 
 This is how to:
 

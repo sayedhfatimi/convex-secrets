@@ -39,10 +39,10 @@ app.use(secrets, { env: { SECRETS_KEKS: app.env.SECRETS_KEKS } });
 export default app;
 ```
 
-Then make an env keyring's key, straight into the deployment's environment:
+Then make an env keyring's key, straight into the deployment's environment (piped, so the key is never on screen or in a process's arguments), and run the readiness check ([Get started](docs/get-started/README.md#make-a-key)):
 
 ```sh
-npx convex env set SECRETS_KEKS "app:1:$(openssl rand -base64 32)"
+printf 'app:1:%s' "$(openssl rand -base64 32)" | npx convex env set SECRETS_KEKS
 ```
 
 ## Example
