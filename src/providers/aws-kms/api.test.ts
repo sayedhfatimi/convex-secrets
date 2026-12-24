@@ -109,6 +109,42 @@ describe("kmsCall", () => {
     expect("redirect" in init).toBe(false);
   });
 
+  test("a signing failure is credentials_failed and never echoes a credential", async () => {
+    // A credential with a newline in it (piped into `convex env set`)
+    // makes the signed request's headers invalid.
+    for (const creds of [
+      { ...CREDS, accessKeyId: `${CREDS.accessKeyId}\nZZ` },
+      { ...CREDS, sessionToken: `${CREDS.sessionToken}\nZZ` },
+    ]) {
+      const slept: number[] = [];
+      const { fetch, sent } = recorder(["decrypt.ok"]);
+      const e = await failure(
+        kmsCall(
+          context(fetch, slept),
+          creds,
+          "us-east-1",
+          "Decrypt",
+          decryptBody,
+        ),
+      );
+      expect(e.code).toBe("credentials_failed");
+      expect(e.message).toBe(
+        'KMS Decrypt for keyring "users" could not be signed: the AWS credentials are not usable',
+      );
+      expect(e.cause).toBeUndefined();
+      expect(sent).toHaveLength(0);
+      expect(slept).toEqual([]);
+      const text = `${e.message} ${JSON.stringify({ ...e })} ${String(e.stack)}`;
+      for (const s of [
+        CREDS.accessKeyId,
+        CREDS.secretAccessKey,
+        CREDS.sessionToken,
+      ]) {
+        expect(text).not.toContain(s);
+      }
+    }
+  });
+
   test("returns the parsed reply", async () => {
     const { fetch } = recorder(["decrypt.ok"]);
     const out = await kmsCall(
