@@ -143,7 +143,7 @@ export type JobStatus = {
 };
 ```
 
-A KEK rotation job's progress, from [`job`](rotation.md#job): `done` groups re-wrapped or already on target; the first 50 groups it could not reach in `unavailable`, with `unavailableCount` counting all; `error` when a page failed as a whole (resume with `rotateKek`); `finished` once every page ran.
+A KEK rotation job's progress, from [`job`](rotation.md#job): `done` groups re-wrapped or already on target; the first 50 groups it could not reach in `unavailable`, with `unavailableCount` counting all; `error` when a page failed as a whole (resume with `rotateKek`); `finished` once every page ran. A resume starts the job over and resets `done`, `unavailable` and `unavailableCount`, which count from its first page again: read them before resuming.
 
 ### `UnavailableGroup`
 
