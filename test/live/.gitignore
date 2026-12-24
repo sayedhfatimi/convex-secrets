@@ -1,0 +1,4 @@
+# The Convex CLI's local files: `deployment select` and `dev` write .env.local
+# (and add it here when it is missing); a local deployment keeps .convex/.
+.env.local
+.convex/

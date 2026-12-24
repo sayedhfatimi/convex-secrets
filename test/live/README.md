@@ -37,10 +37,10 @@ Key ids are read from the deployment's environment on every call (and refused un
 
 Build once: `bun install && bun run build` (step 5 opens with the built `dist/envelope.js`).
 
-Select the deployment, after a preflight: none of `CONVEX_DEPLOY_KEY`, `CONVEX_DEPLOYMENT`, `CONVEX_SELF_HOSTED_URL` or `CONVEX_SELF_HOSTED_ADMIN_KEY` may be exported, since each overrides `test/live/.env.local` and would send this app (and its public `sealedFor`) to another deployment. `deployment select` writes the git-ignored `test/live/.env.local`; the names listed must be `clear-deer-807`'s:
+Select the deployment, after a preflight: none of `CONVEX_DEPLOY_KEY`, `CONVEX_DEPLOYMENT`, `CONVEX_DEPLOYMENT_TOKEN`, `CONVEX_SELF_HOSTED_URL` or `CONVEX_SELF_HOSTED_ADMIN_KEY` may be exported, since each overrides `test/live/.env.local` and would send this app (and its public `sealedFor`) to another deployment. `deployment select` writes `test/live/.env.local` (ignored by `test/live/.gitignore`, so nothing is left untracked); the names listed must be `clear-deer-807`'s:
 
 ```sh
-cd test/live && for n in CONVEX_DEPLOY_KEY CONVEX_DEPLOYMENT CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY; do [ -z "$(printenv "$n")" ] || { echo "$n is exported: unset it" >&2; exit 1; }; done && bunx convex deployment select clear-deer-807 && bunx convex env list --names-only
+cd test/live && for n in CONVEX_DEPLOY_KEY CONVEX_DEPLOYMENT CONVEX_DEPLOYMENT_TOKEN CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY; do [ -z "$(printenv "$n")" ] || { echo "$n is exported: unset it" >&2; exit 1; }; done && bunx convex deployment select clear-deer-807 && bunx convex env list --names-only
 ```
 
 Variables:
@@ -52,10 +52,10 @@ cd test/live && v="$(op read 'op://<vault>/<livetest keys>/key a arn')" && [ -n 
 cd test/live && v="$(op read 'op://<vault>/<livetest keys>/key b arn')" && [ -n "$v" ] && printf '%s' "$v" | bunx convex env set LIVETEST_KMS_KEY_B
 ```
 
-`SECRETS_KEKS` gets a new `lt-env` version appended to whatever it holds (its other keyrings' versions kept), refused if it already has an `lt-env:1` (a second one would be a duplicate version: leave the existing one, which `lt-env` then uses):
+`SECRETS_KEKS` gets a new `lt-env` version appended to whatever it holds (its other keyrings' versions kept), refused if it already has an `lt-env:1` (a second one would be a duplicate version: leave the existing one, which `lt-env` then uses). A failed read stops the command before anything is set; an unset variable reads as empty (the CLI says so on stderr), so the value becomes just the new version:
 
 ```sh
-cd test/live && cur="$(bunx convex env get SECRETS_KEKS 2>/dev/null || true)" && case ",$cur," in *,lt-env:1:*) echo "SECRETS_KEKS already has lt-env:1: keep it" >&2; exit 1;; esac && v="${cur:+$cur,}lt-env:1:$(openssl rand -base64 32)" && [ -n "$v" ] && printf '%s' "$v" | bunx convex env set SECRETS_KEKS
+cd test/live && cur="$(bunx convex env get SECRETS_KEKS)" && case ",$cur," in *,lt-env:1:*) echo "SECRETS_KEKS already has lt-env:1: keep it" >&2; exit 1;; esac && v="${cur:+$cur,}lt-env:1:$(openssl rand -base64 32)" && [ -n "$v" ] && printf '%s' "$v" | bunx convex env set SECRETS_KEKS
 ```
 
 Confirm the names (`LIVETEST_SEALED_TOKEN` is not set here: step 5 sets and removes it). **`LIVETEST_KMS_ENDPOINT` must not be among them**: it sends every KMS call to a local fake (`testEndpoints`), and every result says which (`kmsEndpoint` must be `aws`):
@@ -121,10 +121,10 @@ IAM needs `kms:ReEncryptFrom` on A and `kms:ReEncryptTo` on B for the rotation, 
 
 ## 5. Release, opened outside Convex
 
-**`live:step5` returns a data key, by design**: it releases the DEK of a throwaway group it just made (`lt-rel`, three random values) with purpose `live-test`, and returns it with each value's SHA-256. Run it **only** into the script through a pipe, never to a terminal, file or log. One command makes a fresh token, sets it on the deployment, runs the step into the script, and removes the token whatever the outcome:
+**`live:step5` returns a data key, by design**: it releases the DEK of a throwaway group it just made (`lt-rel`, three random values) with purpose `live-test`, and returns it with each value's SHA-256. Run it **only** into the script through a pipe, never to a terminal, file or log. One command reads the deployment's URL from `.env.local` (`CONVEX_URL`, written there by `deployment select` or at the latest by the deploy; the command stops if it is missing), makes a fresh token, sets it on the deployment, runs the step into the script, and removes the token whatever the outcome (a failed removal fails the command):
 
 ```sh
-cd test/live && set -o pipefail && T="$(openssl rand -hex 32)" && printf '%s' "$T" | bunx convex env set LIVETEST_SEALED_TOKEN && bunx convex run live:step5 | CONVEX_URL=https://clear-deer-807.convex.cloud LIVETEST_SEALED_TOKEN="$T" bun open-sealed.ts; rc=$?; bunx convex env remove LIVETEST_SEALED_TOKEN; exit $rc
+cd test/live && set -o pipefail && U="$(sed -n 's/^CONVEX_URL=//p' .env.local)" && [ -n "$U" ] && T="$(openssl rand -hex 32)" && printf '%s' "$T" | bunx convex env set LIVETEST_SEALED_TOKEN && bunx convex run live:step5 | CONVEX_URL="$U" LIVETEST_SEALED_TOKEN="$T" bun open-sealed.ts; rc=$?; bunx convex env remove LIVETEST_SEALED_TOKEN || rc=1; exit $rc
 ```
 
 The script reads the key from stdin first, fetches the group's `sealed` records from `live:sealedFor` with `ConvexHttpClient`, opens them with `openSealed` from `@sayedhfatimi/convex-secrets/envelope` (resolved by the package name from the package root, through `package.json` `exports`, to `dist/envelope.js`: the file the published package ships), and prints only names, `matches` (by hash), timings, `resolvedTo` and step 5's own result without the key. It exits 1 unless everything matches.
