@@ -7,9 +7,13 @@
 
 <p align="center"><strong>Secrets for Convex, any key.</strong></p>
 
+<p align="center"><a href="https://www.convex.dev/components/sayedhfatimi/convex-secrets"><img alt="Convex Component" src="https://www.convex.dev/components/badge/sayedhfatimi/convex-secrets"></a> <a href="https://www.npmjs.com/package/@sayedhfatimi/convex-secrets"><img alt="npm" src="https://img.shields.io/npm/v/@sayedhfatimi/convex-secrets?logo=npm&label=npm&color=cb3837"></a></p>
+
 # @sayedhfatimi/convex-secrets
 
 <!-- START: Include on https://convex.dev/components -->
+
+**[Docs](https://convex-secrets.dev)** · **[API reference](https://convex-secrets.dev/reference/)** · **[npm](https://www.npmjs.com/package/@sayedhfatimi/convex-secrets)** · **[Changelog](https://github.com/sayedhfatimi/convex-secrets/blob/main/CHANGELOG.md)**
 
 A [Convex](https://convex.dev) component that stores your app's secrets encrypted: users' API keys, exchange keys a bot trades with, an author's app password, a provider key your backend calls with. Each secret is encrypted with AES-256-GCM under its group's data key, and each data key is wrapped by a key-encryption key that **AWS KMS** or **your deployment's environment** holds. **It stores and encrypts secrets your app must read back. It is not a secret manager** (AWS Secrets Manager, Vault, Doppler: the value lives in Convex, the key service only wraps keys), **and not for tokens your app issues and only verifies** (hash those instead).
 
@@ -144,6 +148,8 @@ export const useApiKey = action({
 No sample returns a value to a client.
 
 ## Documentation
+
+The documentation is at [convex-secrets.dev](https://convex-secrets.dev), built from [`docs/`](docs/) at each release.
 
 - [Get started](docs/get-started/README.md): install, mount, keys, the client, a first secret and the check.
 - [Keyrings](docs/keyrings.md), [Env keys](docs/env-keys.md) and [AWS KMS](docs/aws-kms.md), with the key policy and a least-privilege IAM policy.
