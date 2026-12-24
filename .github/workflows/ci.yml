@@ -37,3 +37,59 @@ jobs:
           node-version: 24
       - name: Import the packed package under Node ESM
         run: scripts/pack-check.sh
+
+  # The self-hosted runtime check: a real self-hosted Convex backend
+  # (scripts/convex-up.sh, pinned by digest) and a fake AWS KMS
+  # (scripts/fake-kms-up.sh, test/fake-kms-server.ts) on one docker network,
+  # the example app deployed with its `users` keyring's KMS calls sent to the
+  # fake through `testEndpoints` with a dummy AWS key, `SECRETS_KEKS` a key
+  # generated here and masked, and example/scripts/backend-probes.ts run
+  # against it. No real AWS is called: the probes refuse to start unless
+  # EXAMPLE_KMS_ENDPOINT names the fake.
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CS_NETWORK: cs-net
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Start the Convex backend
+        run: |
+          scripts/convex-up.sh > "$RUNNER_TEMP/convex.env"
+          while IFS='=' read -r name value; do
+            if [ "$name" = CONVEX_SELF_HOSTED_ADMIN_KEY ]; then
+              echo "::add-mask::$value"
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done < "$RUNNER_TEMP/convex.env"
+          rm "$RUNNER_TEMP/convex.env"
+      - name: Start the fake KMS
+        run: scripts/fake-kms-up.sh > "$RUNNER_TEMP/fake.env"
+      # `< /dev/null`: a CLI reading stdin would eat the loop's next line,
+      # EXAMPLE_KMS_ENDPOINT, and the dummy key would go to real AWS.
+      - name: Deploy the example app
+        run: |
+          while IFS='=' read -r name value; do
+            bunx --bun convex env set "$name" "$value" < /dev/null
+          done < "$RUNNER_TEMP/fake.env"
+          kek="$(openssl rand -base64 32)"
+          echo "::add-mask::$kek"
+          bunx --bun convex env set SECRETS_KEKS "app:1:$kek" < /dev/null
+          bunx --bun convex deploy -y
+      # The probes open a released key with the built envelope entry.
+      - name: Build
+        run: bun run build
+      - name: Backend probes
+        run: bun example/scripts/backend-probes.ts
+      # KEK-shaped values are redacted: this log is public.
+      - name: Backend and fake KMS logs
+        if: failure()
+        run: |
+          for c in cs-convex cs-fake-kms; do
+            docker logs --tail 200 "$c" 2>&1 |
+              sed -E 's#(app:[0-9]+:)[A-Za-z0-9+/]{43}=#\1<redacted>#g'
+          done
