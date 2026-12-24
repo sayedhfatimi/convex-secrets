@@ -48,16 +48,16 @@ The CLI accepts an empty stdin too, so confirm with [`check`](check.md) that the
 
 ## Adding a version and rotating
 
-1. Add the new entry beside the old ones, keeping them: `app:1:<old>,app:2:<new>`. Pipe the current list and the new entry back in, so neither key is printed (`env set` from stdin replaces the whole value):
+1. Add the new entry beside the old ones, keeping them: `app:1:<old>,app:2:<new>`. Pipe the current list and the new entry back in, so neither key is printed. `env set` from stdin replaces the whole value, and `env get` of an unset variable prints nothing and still succeeds, so the command stops unless the current list was read:
 
    ```sh
-   printf '%s,app:2:%s' "$(npx convex env get SECRETS_KEKS)" "$(openssl rand -base64 32)" | npx convex env set SECRETS_KEKS
+   old="$(npx convex env get SECRETS_KEKS)" && [ -n "$old" ] && printf '%s,app:2:%s' "$old" "$(openssl rand -base64 32)" | npx convex env set SECRETS_KEKS
    ```
 
    Then run `check`: the `versions` step lists both.
 2. New groups are wrapped under version 2 from the next call. Existing groups still read with version 1.
 3. Run [`rotateKek`](rotation.md#rotating-a-keyrings-kek) for the keyring: a job re-wraps every group under version 2, the DEKs and values unchanged.
-4. When the job is `finished` with `unavailableCount: 0`, every group is under version 2: remove the old entry. [`check`](check.md) then reports `groupsNeedingMissingVersions: 0`. Rotation keeps each data key, so a backup taken before it holds the current data keys wrapped under the old version: if a copy of that version may survive anywhere (a leak is the usual reason to rotate), also run `rotateGroup` for each group before removing it ([Security](security.md#old-keys-and-backups)).
+4. When the job is `finished` with `unavailableCount: 0`, every group is under version 2: remove the old entry. [`check`](check.md) then reports `groupsNeedingMissingVersions: 0`. Rotation keeps each data key, so a backup taken before it holds the current data keys wrapped under the old version: if a copy of that version may survive anywhere (a leak is the usual reason to rotate), also run `rotateGroup` for each group before removing it, and destroy every copy of the old version ([Security](security.md#old-keys-and-backups)). After a leak, that only protects values written afterwards: rotate the values themselves at their source too.
 
 ```ts
 /**
