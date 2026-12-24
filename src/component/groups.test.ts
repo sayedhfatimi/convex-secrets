@@ -71,6 +71,7 @@ describe("groups", () => {
     // DEK is discarded and the existing row kept.
     const raced = await t.mutation(internal.groups.insert, {
       ...cfg,
+      calledAt: Date.now(),
       tenant: "t1",
       group: "user:abc",
       keyring: "app",
@@ -117,6 +118,7 @@ describe("groups", () => {
     const raced = await failure(
       t.mutation(internal.groups.insert, {
         ...cfg,
+        calledAt: Date.now(),
         group: "g",
         keyring: "other",
         wrappedDek: "x",

@@ -2023,6 +2023,106 @@ describe("a call under a config a KEK rotation replaced", () => {
     expect((await tables(t)).jobs).toHaveLength(2);
   });
 
+  test("a group made by a call that began before a KEK rotation is refused", async () => {
+    const app = setup();
+    const { t, fake, component, secrets, inAction } = app;
+    // Another group, so the keyring's key has been seen.
+    await inAction((ctx) =>
+      secrets.put(ctx, {
+        tenant: "t0",
+        group: "other",
+        name: "a",
+        value: "x",
+        keyring: "vault",
+      }),
+    );
+    // During the put's GenerateDataKey (under ARN), the key changes to
+    // NEXT_ARN and its job runs to the end.
+    hookKms(
+      fake,
+      "generate",
+      await kekRotation(app, options(NEXT_ARN), "vault"),
+    );
+    const refused = await inAction((ctx) =>
+      outcome(
+        secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+      ),
+    );
+    expect(refused).toMatchObject({
+      code: "invalid_argument",
+      keyring: "vault",
+    });
+    expect(refused.message).toContain("was rotated during this call");
+    expect(await groupOf(t, ref.tenant, ref.group)).toBeUndefined();
+    expect((await tables(t)).jobs).toEqual([
+      expect.objectContaining({ finished: true }),
+    ]);
+    // Called again under the current config, it lands on the new key.
+    later();
+    await inAction((ctx) =>
+      client(component, NEXT_ARN).put(ctx, {
+        ...ref,
+        name: "a",
+        value: "v-a",
+        keyring: "vault",
+      }),
+    );
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: NEXT_ARN,
+    });
+  });
+
+  test("a group made under a config older than a finished job is refused", async () => {
+    const app = setup();
+    const { t, component, secrets, inAction } = app;
+    await inAction((ctx) =>
+      secrets.put(ctx, {
+        tenant: "t0",
+        group: "other",
+        name: "a",
+        value: "x",
+        keyring: "vault",
+      }),
+    );
+    later();
+    await kekRotationNow(app, options(NEXT_ARN), "vault");
+    later();
+    // A stale deploy, still on ARN, makes a new group: by a put, and by
+    // `createGroup`.
+    const stale = await inAction(async (ctx) => [
+      await outcome(
+        secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+      ),
+      await outcome(
+        secrets.createGroup(ctx, { group: "fresh", keyring: "vault" }),
+      ),
+    ]);
+    for (const r of stale) {
+      expect(r).toMatchObject({ code: "invalid_argument", keyring: "vault" });
+      expect(r.message).toContain("with a key a later rotation replaced");
+    }
+    expect((await tables(t)).groups.map((g) => g.group)).toEqual(["other"]);
+    // Under the current config both go ahead, on the new key.
+    const next = client(component, NEXT_ARN);
+    await inAction(async (ctx) => {
+      await next.put(ctx, {
+        ...ref,
+        name: "a",
+        value: "v-a",
+        keyring: "vault",
+      });
+      await next.createGroup(ctx, { group: "fresh", keyring: "vault" });
+    });
+    expect(
+      (await tables(t)).groups.map((g) => [g.group, g.kek.keyArn]),
+    ).toEqual([
+      ["other", NEXT_ARN],
+      [ref.group, NEXT_ARN],
+      ["fresh", NEXT_ARN],
+    ]);
+  });
+
   test("env keyrings: a KEK rotation during the call refuses it, whatever its config", async () => {
     // The component on its own, with env keyrings `app` and `spare`; the
     // jobs run under a config that declares one more keyring.

@@ -52,9 +52,9 @@ export default defineSchema({
 
   /**
    * When the deployment first saw each key a keyring was declared with
-   * (`keyringTarget`): by a group's creation, or by a `rotateKek`, rotation
-   * or move under it once it passed the staleness check. One row a keyring
-   * and key.
+   * (`keyringTarget`): by a group's creation, a `rotateKek`, or a rotation
+   * or move under it, each once it passed the staleness check. One row a
+   * keyring and key.
    */
   keySeen: defineTable({
     keyring: v.string(),

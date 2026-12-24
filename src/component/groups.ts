@@ -32,7 +32,7 @@ import {
   mutation,
   type QueryCtx,
 } from "./_generated/server.js";
-import { recordConfig, recordKeySeen } from "./config.js";
+import { assertKeyCurrent, recordConfig } from "./config.js";
 import { providerAccess } from "./credentials.js";
 import { recordEvent } from "./events.js";
 
@@ -296,6 +296,11 @@ export async function dekInAction(
 type CreateArgs = {
   config: SecretsConfig;
   hash: string;
+  /**
+   * When the creating call began, for `insert`'s check against a KEK
+   * rotation: the start of the action calling, else when `createIn` was.
+   */
+  calledAt?: number;
   tenant?: string;
   group: string;
   keyring: string;
@@ -315,6 +320,7 @@ export async function createIn(
   dekVersion: number;
   fresh?: { dek: Uint8Array; wrappedDek: string };
 }> {
+  const calledAt = a.calledAt ?? Date.now();
   assertGroupRef(a);
   const decl = declaredKeyring(a.config, a.keyring, a);
   const where = { ...(a.tenant === undefined ? {} : { tenant: a.tenant }) };
@@ -336,6 +342,7 @@ export async function createIn(
     result = await ctx.runMutation(internal.groups.insert, {
       config: a.config,
       hash: a.hash,
+      calledAt,
       ...where,
       group: a.group,
       keyring: a.keyring,
@@ -377,13 +384,19 @@ export const create = action({
 /**
  * Inserts the group with the wrapped DEK an action made, unless a row
  * exists for `[tenant, group]`: then the new DEK is discarded and the
- * existing row kept (another keyring: `invalid_argument`). Records the
- * config by hash, the keyring's key as seen, and a `group_created` event
- * when it inserts.
+ * existing row kept (another keyring: `invalid_argument`). Refused
+ * (`invalid_argument`, nothing written) when the DEK may be wrapped under
+ * a key a KEK rotation of the keyring replaced: a `rotateKek` job started
+ * or resumed once the call had begun (`calledAt`), or the call's config
+ * naming a key the latest job replaced (`assertKeyCurrent`). Refused, not
+ * retried: the action's config, and the `SECRETS_KEKS` it sees, may still
+ * be the old ones, so the caller calls again. Records the config by hash,
+ * the keyring's key as seen, and a `group_created` event when it inserts.
  */
 export const insert = internalMutation({
   args: {
     ...configArgs,
+    calledAt: v.number(),
     ...groupArgs,
     keyring: v.string(),
     wrappedDek: v.string(),
@@ -398,8 +411,11 @@ export const insert = internalMutation({
         assertSameKeyring(existing, a.keyring);
         return { created: false, dekVersion: existing.dekVersion };
       }
+      await assertKeyCurrent(ctx, a, a.keyring, {
+        subject: `${describeGroup(a)} was not created`,
+        fields: groupFields(a),
+      });
       await recordConfig(ctx, a.config, a.hash);
-      await recordKeySeen(ctx, a.config, a.keyring);
       const now = Date.now();
       await ctx.db.insert("groups", {
         ...(a.tenant === undefined ? {} : { tenant: a.tenant }),
