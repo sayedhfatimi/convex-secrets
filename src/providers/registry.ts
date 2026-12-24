@@ -2,12 +2,14 @@
 // (src/providers/registry.ts), same author, Apache-2.0; keyed here by
 // keyring kind.
 import type { KeyringKind } from "../shared/types.js";
+import { kmsProvider } from "./aws-kms/index.js";
 import { envProvider } from "./env/index.js";
 import type { KekProvider } from "./types.js";
 
 /** Built-in providers, one per keyring kind. */
-const builtIn: Partial<Record<KeyringKind, KekProvider>> = {
+const builtIn: Record<KeyringKind, KekProvider> = {
   env: envProvider,
+  "aws-kms": kmsProvider,
 };
 
 const registered = new Map<KeyringKind, KekProvider>();

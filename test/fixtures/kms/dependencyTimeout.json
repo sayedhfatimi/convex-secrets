@@ -1,0 +1,7 @@
+{
+  "status": 503,
+  "body": {
+    "__type": "DependencyTimeoutException",
+    "message": "The system timed out while trying to fulfill the request."
+  }
+}
