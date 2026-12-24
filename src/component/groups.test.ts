@@ -3,6 +3,8 @@ import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { buildConfig } from "../client/config.js";
 import { toBase64 } from "../crypto/bytes.js";
+import { envProvider } from "../providers/env/index.js";
+import { registerProvider, resetProviders } from "../providers/registry.js";
 import { fromConvexError } from "../shared/convexErrors.js";
 import { SecretsError } from "../shared/errors.js";
 import { api, internal } from "./_generated/api.js";
@@ -18,6 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  resetProviders();
 });
 
 /** The component on its own, with two env keyrings recorded by hash. */
@@ -129,6 +132,41 @@ describe("groups", () => {
     expect(undeclared.keyring).toBe("nope");
     const rows = await t.run((ctx) => ctx.db.query("groups").collect());
     expect(rows.map((r) => [r.group, r.keyring])).toEqual([["g", "app"]]);
+  });
+
+  test("a new DEK is zeroed when its insert throws", async () => {
+    const { t, cfg } = await setup();
+    // A group under "other" appears between the create's read and its
+    // insert (written by the provider here), so the insert refuses.
+    const made: Uint8Array[] = [];
+    registerProvider("env", {
+      ...envProvider,
+      async generate(pc, b) {
+        const out = await envProvider.generate(pc, b);
+        made.push(out.dek);
+        await t.run(async (ctx) => {
+          await ctx.db.insert("groups", {
+            group: b.group,
+            keyring: "other",
+            dekVersion: 1,
+            revision: 0,
+            secretCount: 0,
+            wrappedDek: "raced",
+            kek: { kind: "env", version: 1 },
+            createdAt: 0,
+            updatedAt: 0,
+          });
+        });
+        return out;
+      },
+    });
+    const e = await failure(
+      t.action(api.groups.create, { ...cfg, group: "g", keyring: "app" }),
+    );
+    expect(e.code).toBe("invalid_argument");
+    // The DEK made for the losing create was zeroed before the error left.
+    expect(made).toHaveLength(1);
+    expect(made[0]?.every((x) => x === 0)).toBe(true);
   });
 
   test("deleteGroup removes secrets and dek", async () => {
