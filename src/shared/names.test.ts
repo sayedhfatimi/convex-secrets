@@ -8,6 +8,7 @@ import {
   assertSecretName,
   assertTenant,
   fixedContextProblem,
+  identifierProblem,
   isKeyringName,
   keyringTarget,
   parseKeyArn,
@@ -46,6 +47,29 @@ function codeOf(fn: () => unknown): string {
     throw e;
   }
 }
+
+// Invisible characters no name may hold: both ends of each range.
+const INVISIBLE = [
+  0x00ad, // soft hyphen
+  0x034f, // combining grapheme joiner
+  0x115f, // Hangul choseong filler
+  0x1160, // Hangul jungseong filler
+  0x180e, // Mongolian vowel separator
+  0x2061,
+  0x2063, // invisible separator
+  0x2064,
+  0x206a,
+  0x206f,
+  0x3164, // Hangul filler
+  0xfff9,
+  0xfffb,
+  0xe0001, // language tag
+  0xe0020, // tag characters, outside the BMP
+  0xe007f,
+].map((point) => ({
+  label: `U+${point.toString(16).toUpperCase().padStart(4, "0")}`,
+  name: `user:abc${String.fromCodePoint(point)}`,
+}));
 
 const options = (keyrings: Record<string, KeyringDecl>, extra = {}) =>
   ({ keyrings, ...extra }) as SecretsOptions;
@@ -96,6 +120,8 @@ describe("names", () => {
         "user:abc",
         "bybit-key",
         "Ünïcødé 名前",
+        "한글",
+        "😀 ❤️",
         "x".repeat(128),
         "😀".repeat(128),
       ]) {
@@ -133,6 +159,20 @@ describe("names", () => {
           JSON.stringify(bad),
         ).toBe("invalid_argument");
       }
+    }
+  });
+
+  test("tenant/group/name/purpose refuse invisible characters", () => {
+    for (const { label, name } of INVISIBLE) {
+      for (const assert of [assertTenant, assertGroupName, assertSecretName]) {
+        expect(
+          codeOf(() => assert(name)),
+          label,
+        ).toBe("invalid_argument");
+      }
+      const problem = identifierProblem("a purpose", name);
+      expect(problem, label).toMatch(/^a purpose must be/);
+      expect(problem, label).not.toContain("user:abc");
     }
   });
 

@@ -61,13 +61,15 @@ export function keyringTarget(
 // ---------------------------------------------------------------------------
 
 // Refused: control characters (C0, DEL, C1), lone surrogates, line and
-// paragraph separators, the bidi controls (U+061C, U+200E/F, U+202A–E,
-// U+2066–9) and the zero-width characters (U+200B–D, U+2060, U+FEFF), any
-// of which can make a name display as another or as nothing. Refusing
-// U+200C/D also refuses them where a script or an emoji sequence joins
-// with them. Everything else printable, in any script, is allowed.
+// paragraph separators, every invisible format character (\p{Cf}: the bidi
+// controls, the zero-width characters, the soft hyphen, the tag characters
+// and more) and the invisible characters outside Cf, U+034F, U+115F, U+1160
+// and U+3164. Any of these can make a name display as another or as nothing.
+// Refusing U+200C/D also refuses them where a script or an emoji sequence
+// joins with them. The `u` flag makes the regex match code points, so it
+// sees the tag characters outside the BMP.
 const NOT_PRINTABLE =
-  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/u;
+  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Cf}]|\u034f|\u115f|\u1160|\u3164/u;
 
 /** Why `value` is not a valid tenant, group or secret name, or null. Never echoes it. */
 export function identifierProblem(what: string, value: unknown): string | null {
