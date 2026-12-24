@@ -79,6 +79,7 @@ jobs:
           kek="$(openssl rand -base64 32)"
           echo "::add-mask::$kek"
           bunx --bun convex env set SECRETS_KEKS "app:1:$kek" < /dev/null
+          bunx --bun convex env set EXAMPLE_PROBES 1 < /dev/null
           bunx --bun convex deploy -y
       # The probes open a released key with the built envelope entry.
       - name: Build
@@ -87,7 +88,7 @@ jobs:
         run: bun example/scripts/backend-probes.ts
       # KEK-shaped values are redacted: this log is public.
       - name: Backend and fake KMS logs
-        if: failure()
+        if: failure() || cancelled()
         run: |
           for c in cs-convex cs-fake-kms; do
             docker logs --tail 200 "$c" 2>&1 |
