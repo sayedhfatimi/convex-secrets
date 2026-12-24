@@ -2021,6 +2021,65 @@ describe("a call under a config a KEK rotation replaced", () => {
     });
   });
 
+  test("a key a rotation replaced can't be returned to on that keyring", async () => {
+    const app = setup();
+    const { t, component, secrets, inAction, inMutation } = app;
+    await inAction(async (ctx) => {
+      await secrets.put(ctx, {
+        ...ref,
+        name: "a",
+        value: "v-a",
+        keyring: "vault",
+      });
+      await secrets.put(ctx, {
+        group: "other",
+        name: "a",
+        value: "v-o",
+        keyring: "app",
+      });
+    });
+    // A to B, its job finished; then, much later, the config goes back to A.
+    later();
+    await kekRotationNow(app, options(NEXT_ARN), "vault");
+    for (let i = 0; i < 10; i++) later();
+    const back = await inMutation((ctx) =>
+      outcome(secrets.rotateKek(ctx, { keyring: "vault" })),
+    );
+    const calls = await inAction(async (ctx) => [
+      await outcome(secrets.rotateGroup(ctx, ref)),
+      await outcome(secrets.moveGroup(ctx, { group: "other", to: "vault" })),
+      await outcome(
+        secrets.createGroup(ctx, { group: "fresh", keyring: "vault" }),
+      ),
+      await outcome(
+        secrets.put(ctx, {
+          group: "fresh",
+          name: "a",
+          value: "v-f",
+          keyring: "vault",
+        }),
+      ),
+    ]);
+    for (const r of [back, ...calls]) {
+      expect(r).toMatchObject({ code: "invalid_argument", keyring: "vault" });
+    }
+    const { groups, jobs } = await tables(t);
+    expect(groups.map((g) => [g.group, g.keyring, g.kek.keyArn])).toEqual([
+      [ref.group, "vault", NEXT_ARN],
+      ["other", "app", undefined],
+    ]);
+    expect(jobs).toHaveLength(1);
+    // A new key goes ahead: the way to move off B.
+    later();
+    const newer = client(component, TENANT_ARN);
+    await inMutation((ctx) => newer.rotateKek(ctx, { keyring: "vault" }));
+    await runJobs(t);
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: TENANT_ARN,
+    });
+  });
+
   test("rotateKek under a stale config doesn't take over an open job", async () => {
     const { t, component, secrets, inAction, inMutation } = setup();
     await inAction((ctx) =>
