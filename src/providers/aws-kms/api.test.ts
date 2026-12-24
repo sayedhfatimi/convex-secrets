@@ -456,9 +456,9 @@ describe("kmsCall", () => {
     expect(sent).toHaveLength(1);
     expect(e.code).toBe("access_denied");
     expect(kmsCodeOf(e)).toBe("MissingAuthenticationTokenException");
-    expect(e.causes?.[0]).toBe(
-      "the request carried no credentials (the credentials callback returned no access key, or the request was sent unsigned)",
-    );
+    expect(e.causes).toEqual([
+      "the request carried no credentials: a proxy or gateway between the deployment and KMS removed its Authorization header",
+    ]);
     // Nothing was authenticated, so no IAM or key policy was consulted.
     expect(e.causes?.join("\n")).not.toMatch(/IAM|key policy|allow|account/i);
     expect(e.message).toBe(
