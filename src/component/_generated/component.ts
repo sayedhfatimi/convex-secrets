@@ -58,6 +58,43 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    events: {
+      events: FunctionReference<
+        "query",
+        "internal",
+        { cursor?: string; group?: string; limit?: number; tenant?: string },
+        {
+          cursor: string;
+          isDone: boolean;
+          page: Array<{
+            at: number;
+            group?: string;
+            keyring?: string;
+            kind:
+              | "put"
+              | "delete"
+              | "group_created"
+              | "group_deleted"
+              | "kek_rotated"
+              | "dek_rotated"
+              | "group_moved"
+              | "key_released"
+              | "check";
+            name?: string;
+            purpose?: string;
+            tenant?: string;
+          }>;
+        },
+        Name
+      >;
+      pruneEvents: FunctionReference<
+        "mutation",
+        "internal",
+        { before: number },
+        { deleted: number; more: boolean },
+        Name
+      >;
+    };
     groups: {
       create: FunctionReference<
         "action",

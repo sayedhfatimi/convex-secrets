@@ -4,6 +4,22 @@ import type { TestConvex } from "convex-test";
 import type { ComponentApi } from "./component/_generated/component.js";
 import schema from "./component/schema.js";
 
+/**
+ * The in-memory AWS KMS, for a consumer's `convex-test` suite:
+ * `registerProvider("aws-kms", fakeKmsProvider(createFakeKms()))` makes every
+ * KMS call go to the fake (this module shares its provider registry with the
+ * component modules `register` loads); `resetProviders()` puts the built-in
+ * providers back.
+ */
+export {
+  createFakeKms,
+  type FakeKms,
+  type FakeKmsCall,
+  type FakeKmsOptions,
+  fakeKmsProvider,
+} from "./providers/fake-kms.js";
+export { registerProvider, resetProviders } from "./providers/registry.js";
+
 const modules = import.meta.glob("./component/**/*.ts");
 
 /**
