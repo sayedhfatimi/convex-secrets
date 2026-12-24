@@ -137,6 +137,16 @@ describe("kmsProvider", () => {
       "cs:tenant": "t1",
       app: "demo",
     });
+    // With no tenant, no fixed cs: key gets through, in any letter case.
+    const sly: KeyringConfig = {
+      ...decl,
+      context: { "cs:tenant": "t9", "CS:Other": "x", "Cs:x": "y", app: "demo" },
+    };
+    expect(encryptionContext({ group: "g", keyring: "users" }, sly)).toEqual({
+      "cs:keyring": "users",
+      "cs:group": "g",
+      app: "demo",
+    });
   });
 
   test("generate stores the response arn", async () => {
