@@ -53,7 +53,7 @@ export const rotation = internalQuery({
 
 A job doesn't revisit the groups it listed as unavailable. Fix what made them unavailable (restore the version, re-enable the key, fix the policy), then, once the job is `finished`, call `rotateKek` again: the new job skips every group already on the target and retries the rest.
 
-A `rotateGroup` or `moveGroup` can't put a group back under the old key. One still running when a job of its keyring (for a move, the keyring `to`) starts or resumes is refused with `invalid_argument` and changes nothing; so is one that starts later under a config older than the job's that names the old KMS key (a deploy not yet updated). Call it again: under the current config it uses the new key ([`rotateGroup`](reference/rotation.md#rotategroup)).
+A `rotateGroup` or `moveGroup` is refused with `invalid_argument`, changing nothing, when it could put a group back under the old key: one still running when a job of its keyring (for a move, the keyring `to`) starts or resumes, and one that starts later under a config naming a KMS key the deployment had seen before the job replaced it (a deploy not yet updated). Call it again: under the current config it uses the new key ([`rotateGroup`](reference/rotation.md#rotategroup)). This has limits: a tenant's own key from the credentials callback isn't in the config, so only the first refusal covers it; a new group made under the old key isn't covered; and a config changed from key A to B and back to A has its calls under A refused until `rotateKek` runs under A.
 
 When a job is `finished` with `unavailableCount: 0`, run `rotateKek` once more before retiring the old key, as defence in depth. It moves what those refusals don't cover: a new group made under the old key by a call that started before the change can land after the first job passed it. So start the second job only once no call started before the change can still be running: an action can run for up to 30 minutes, so wait at least that long after the change.
 
@@ -88,7 +88,7 @@ export const rotateUserKey = internalAction({
 
 - It invalidates every key released before it: that is how to cut off a worker whose key leaked ([Releasing keys](releasing-keys.md#what-rotation-does-to-a-released-key)).
 - A put or delete landing during the rotation makes it read the group again, at most 3 times, then fail with `invalid_argument`. A failed rotation changed nothing: call it again.
-- A rotation overlapping a KEK rotation of the group's keyring (a `rotateKek` job started or resumed while it ran) fails with `invalid_argument` rather than put the group back under the old key, as does one under a config older than the latest job's that names another KMS key. Call it again.
+- A rotation overlapping a KEK rotation of the group's keyring (a `rotateKek` job started or resumed while it ran) fails with `invalid_argument` rather than put the group back under the old key, as does one under a config naming a KMS key the latest job replaced. Call it again.
 
 ## Moving a group to another keyring
 
@@ -120,4 +120,4 @@ This is how to:
 
 The 0.1.0 live test will cover a move between two keys in one account and a move from an env keyring to KMS; a move across accounts runs the same code with a second callback, and has not been tested across accounts ([Verified live](verified-live.md)).
 
-Moving many groups is one call per group. A failed move changed nothing; call it again. That includes a move refused with `invalid_argument` because it overlapped a KEK rotation of `to`, or ran under a config older than `to`'s latest job that names another KMS key: called again, it wraps under the current key.
+Moving many groups is one call per group. A failed move changed nothing; call it again. That includes a move refused with `invalid_argument` because it overlapped a KEK rotation of `to`, or ran under a config naming a KMS key `to`'s latest job replaced: called again, it wraps under the current key.

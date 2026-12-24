@@ -32,7 +32,7 @@ import {
   mutation,
   type QueryCtx,
 } from "./_generated/server.js";
-import { recordConfig } from "./config.js";
+import { recordConfig, recordKeySeen } from "./config.js";
 import { providerAccess } from "./credentials.js";
 import { recordEvent } from "./events.js";
 
@@ -378,7 +378,8 @@ export const create = action({
  * Inserts the group with the wrapped DEK an action made, unless a row
  * exists for `[tenant, group]`: then the new DEK is discarded and the
  * existing row kept (another keyring: `invalid_argument`). Records the
- * config by hash, and a `group_created` event when it inserts.
+ * config by hash, the keyring's key as seen, and a `group_created` event
+ * when it inserts.
  */
 export const insert = internalMutation({
   args: {
@@ -398,6 +399,7 @@ export const insert = internalMutation({
         return { created: false, dekVersion: existing.dekVersion };
       }
       await recordConfig(ctx, a.config, a.hash);
+      await recordKeySeen(ctx, a.config, a.keyring);
       const now = Date.now();
       await ctx.db.insert("groups", {
         ...(a.tenant === undefined ? {} : { tenant: a.tenant }),

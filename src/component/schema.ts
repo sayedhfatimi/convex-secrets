@@ -50,6 +50,17 @@ export default defineSchema({
     .index("by_tenant_at", ["tenant", "at"])
     .index("by_tenant_group_at", ["tenant", "group", "at"]),
 
+  /**
+   * When the deployment first saw each key a keyring was declared with
+   * (`keyringTarget`): by a group's creation, a `rotateKek`, or a rotation
+   * or move written under it. One row a keyring and key.
+   */
+  keySeen: defineTable({
+    keyring: v.string(),
+    target: v.string(),
+    at: v.number(),
+  }).index("by_keyring_target", ["keyring", "target"]),
+
   /** KEK rotation jobs, one unfinished job a keyring. */
   jobs: defineTable({
     kind: v.literal("rotateKek"),

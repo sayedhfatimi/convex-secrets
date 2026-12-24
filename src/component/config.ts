@@ -2,6 +2,7 @@
 // 0.6.0 (src/component/config.ts), same author, Apache-2.0.
 import { normalEndpoint, testEndpointProblem } from "../shared/endpoints.js";
 import { SecretsError } from "../shared/errors.js";
+import { keyringTarget } from "../shared/names.js";
 import type { SecretsConfig } from "../shared/types.js";
 import type { MutationCtx, QueryCtx } from "./_generated/server.js";
 
@@ -10,22 +11,57 @@ import type { MutationCtx, QueryCtx } from "./_generated/server.js";
  * SHA-256 of the canonical JSON, handle kinds included). It writes only
  * when the hash is new, so two configs in use on one deployment never
  * contend on these rows; a known hash costs one indexed read. Run by the
- * mutations that insert a group or a job, and by the writes of
- * `rotateGroup` and `moveGroup`. Returns when the config was first
- * recorded (its row's `_creationTime`, now when this call recorded it).
+ * mutations that insert a group or a job.
  */
 export async function recordConfig(
   ctx: MutationCtx,
   config: SecretsConfig,
   hash: string,
-): Promise<number> {
+): Promise<void> {
   const known = await ctx.db
     .query("configs")
     .withIndex("by_hash", (q) => q.eq("hash", hash))
     .first();
-  if (known) return known._creationTime;
-  const id = await ctx.db.insert("configs", { hash, config });
-  return (await ctx.db.get(id))?._creationTime ?? Date.now();
+  if (known) return;
+  await ctx.db.insert("configs", { hash, config });
+}
+
+/**
+ * When the deployment first saw `keyring` declared with the key `config`
+ * gives it (`keyringTarget`), or null if never (or not declared). One
+ * indexed read.
+ */
+export async function keyFirstSeen(
+  ctx: Pick<QueryCtx, "db">,
+  config: Pick<SecretsConfig, "keyrings">,
+  keyring: string,
+): Promise<number | null> {
+  const target = keyringTarget(config, keyring);
+  if (target === null) return null;
+  const row = await ctx.db
+    .query("keySeen")
+    .withIndex("by_keyring_target", (q) =>
+      q.eq("keyring", keyring).eq("target", target),
+    )
+    .first();
+  return row?.at ?? null;
+}
+
+/**
+ * Records that `keyring`'s key, as `config` declares it, is seen now,
+ * unless it was seen before: at most one row a keyring and key, written
+ * only the first time. Run where a key is used: a
+ * group's creation, a `rotateKek`, a rotation's or a move's write.
+ */
+export async function recordKeySeen(
+  ctx: MutationCtx,
+  config: Pick<SecretsConfig, "keyrings">,
+  keyring: string,
+): Promise<void> {
+  const target = keyringTarget(config, keyring);
+  if (target === null) return;
+  if ((await keyFirstSeen(ctx, config, keyring)) !== null) return;
+  await ctx.db.insert("keySeen", { keyring, target, at: Date.now() });
 }
 
 /** A recorded config by its hash; `not_found` if it was never recorded. */

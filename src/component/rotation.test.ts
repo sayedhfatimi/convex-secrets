@@ -1074,7 +1074,9 @@ describe("DEK rotation", () => {
         generated++;
         const made = await envProvider.generate(pc, b);
         if (generated === 1) {
-          vi.setSystemTime(Date.now() + 60_000);
+          // In the millisecond the call began: a job starting then still
+          // counts as during the call.
+          vi.setSystemTime(began);
           vi.stubEnv("SECRETS_KEKS", keks(1, 2));
           ({ jobId } = await t.mutation(api.rotation.rotateKek, {
             config,
@@ -1086,6 +1088,8 @@ describe("DEK rotation", () => {
         return made;
       },
     });
+    vi.setSystemTime(Date.now() + 60_000);
+    const began = Date.now();
     const refused = fromConvexError(
       await t.action(api.rotation.rotateGroup, { config, hash, ...ref }).then(
         () => null,
@@ -1110,7 +1114,8 @@ describe("DEK rotation", () => {
     expect(group?.kek).toEqual({ kind: "env", version: 2 });
     expect(group?.dekVersion).toBe(1);
     expect(await read("a")).toMatchObject({ ok: true, value: "v-a" });
-    // Called again, it rotates under version 2.
+    // Called again (later than the job), it rotates under version 2.
+    vi.setSystemTime(Date.now() + 60_000);
     expect(
       await t.action(api.rotation.rotateGroup, { config, hash, ...ref }),
     ).toEqual({ dekVersion: 2 });
@@ -1492,6 +1497,7 @@ describe("a call under a config a KEK rotation replaced", () => {
       await inAction((ctx) => next.getOrThrow(ctx, { ...ref, name: "a" })),
     ).toBe("v-a");
     // Called again under the current config, it rotates onto NEXT_ARN.
+    later();
     expect(await inAction((ctx) => next.rotateGroup(ctx, ref))).toEqual({
       dekVersion: 2,
     });
@@ -1548,6 +1554,61 @@ describe("a call under a config a KEK rotation replaced", () => {
     expect(
       await inAction((ctx) => secrets.getOrThrow(ctx, { ...ref, name: "a" })),
     ).toBe("v-a");
+  });
+
+  test("a config never recorded, naming a key seen before the job, is stale", async () => {
+    const app = setup();
+    const { t, component, secrets, inAction } = app;
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+    );
+    later();
+    await kekRotationNow(app, options(NEXT_ARN), "vault");
+    later();
+    // A deploy from before the change, its config differing elsewhere too,
+    // so its hash was never recorded: vault still names ARN.
+    const stale = new Secrets(component, {
+      keyrings: { ...options().keyrings, spare: { kek: "env" } },
+    });
+    const refused = await inAction((ctx) =>
+      outcome(stale.rotateGroup(ctx, ref)),
+    );
+    expect(refused).toMatchObject({
+      code: "invalid_argument",
+      keyring: "vault",
+    });
+    expect(refused.message).toContain("with a key a later rotation replaced");
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: NEXT_ARN,
+    });
+  });
+
+  test("a stale call refused during a job is refused again after it", async () => {
+    const app = setup();
+    const { t, fake, component, secrets, inAction } = app;
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+    );
+    later();
+    // A client on ARN whose config was never recorded.
+    const stale = client(component, ARN, WEST_ARN);
+    hookKms(
+      fake,
+      "generate",
+      await kekRotation(app, options(NEXT_ARN), "vault"),
+    );
+    const first = await inAction((ctx) => outcome(stale.rotateGroup(ctx, ref)));
+    expect(first.message).toContain("was rotated during this call");
+    later();
+    // Called again unchanged, it is still stale: ARN was seen before the job.
+    const again = await inAction((ctx) => outcome(stale.rotateGroup(ctx, ref)));
+    expect(again).toMatchObject({ code: "invalid_argument", keyring: "vault" });
+    expect(again.message).toContain("with a key a later rotation replaced");
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: NEXT_ARN,
+    });
   });
 
   test("a job resumed during the call counts from when it resumed", async () => {
@@ -1821,6 +1882,7 @@ describe("a call under a config a KEK rotation replaced", () => {
     expect(moved.message).toContain("was rotated during this call");
     expect((await group())?.keyring).toBe("app");
     // Called again, each goes ahead under the new versions.
+    later();
     expect(
       await t.action(api.rotation.rotateGroup, { ...mine, ...ref }),
     ).toEqual({ dekVersion: (before?.dekVersion ?? 0) + 1 });
