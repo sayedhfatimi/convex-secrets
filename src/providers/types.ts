@@ -60,7 +60,9 @@ export interface KekProvider {
   ): Promise<Uint8Array>;
   /**
    * Re-wraps under `targetKeyArn` without the DEK leaving the provider (KMS
-   * ReEncrypt); only when source and target share region and account.
+   * ReEncrypt); only when source and target share region and account. The
+   * component never calls it: KEK rotation uses `rekey`. It stays on the
+   * port as the KMS provider's own helper, tested on its own.
    */
   rewrap?(
     pc: ProviderContext,
