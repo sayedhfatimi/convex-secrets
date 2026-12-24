@@ -35,6 +35,7 @@ A failed step's `detail` is the error's code and message, scrubbed of credential
 
 - **`describe key` is optional.** `DescribeKey` carries no encryption context, so an IAM allow that conditions on one never matches it. When it is refused, the step passes with a note (`DescribeKey not allowed; usage and spec inferred from the round trip`); the round trip proves the key works. Give `kms:DescribeKey` a statement of its own with no context condition to see the key's state, usage and spec ([AWS KMS](aws-kms.md#a-least-privilege-iam-policy)).
 - **Per-tenant keys are not probed.** The check asks about the keyring's `keyId`; a `keyArn` your callback returns for a tenant is used only in that tenant's calls.
+- **The probe has no tenant.** It runs as the group `cs:check`, with no `cs:tenant` in its encryption context. An IAM policy with a `StringEquals` on `kms:EncryptionContext:cs:tenant`, or on any context key the probe doesn't carry, denies it, so `check()` fails while every tenant's calls work. Return separate credentials for purpose `check` whose policy allows the probe's context, or allow that context in your policy ([AWS KMS](aws-kms.md#a-least-privilege-iam-policy)).
 - **Groups pinned to older keys are not probed.** A KMS group stays under the ARN that wrapped it until `rotateKek` moves it; `check()` reports those groups only when the key it probes is the one gone. Rotate, then check, to be sure every group is on the current key.
 
 ## When AWS refuses
