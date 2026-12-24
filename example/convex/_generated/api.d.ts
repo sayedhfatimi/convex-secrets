@@ -9,6 +9,7 @@
  */
 
 import type * as credentials from "../credentials.js";
+import type * as probes from "../probes.js";
 import type * as secrets from "../secrets.js";
 import type * as usage from "../usage.js";
 
@@ -20,6 +21,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   credentials: typeof credentials;
+  probes: typeof probes;
   secrets: typeof secrets;
   usage: typeof usage;
 }>;
