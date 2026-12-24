@@ -47,6 +47,11 @@ export function causesFor(
         "the credentials carry stray whitespace or quotes",
         "a proxy changed the request after it was signed",
       ];
+    case "MissingAuthenticationTokenException":
+      return [
+        "the request carried no credentials (the credentials callback returned no access key, or the request was sent unsigned)",
+        "a proxy removed the Authorization header on the way to KMS",
+      ];
     case "ExpiredTokenException":
       return [
         "the session token has expired: the credentials callback must return fresh temporary credentials for each call",

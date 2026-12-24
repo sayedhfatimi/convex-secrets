@@ -234,11 +234,11 @@ describe("classifyKms on the replies recorded live (2026-12-24, us-east-1)", () 
     expect(sig.message).toContain("x-amz-target:TrentService.Encrypt");
   });
 
-  test("an unsigned request is any other code: kms_unavailable, not retried", () => {
-    // Whether it should be access_denied is an open contract question; this
-    // pins today's behaviour.
+  test("an unsigned request is access_denied, not retried", () => {
+    // Owner decision, 2026-12-24: a request with no credentials is refused
+    // access, not KMS being unavailable.
     expect(classify("unsigned")).toEqual({
-      code: "kms_unavailable",
+      code: "access_denied",
       retry: false,
       throttled: false,
       awsCode: "MissingAuthenticationTokenException",
