@@ -18,6 +18,14 @@ import { fromBase64, fromUtf8, toBase64, utf8 } from "./bytes.js";
  * `0x01 ‖ nonce (12) ‖ ciphertext ‖ tag (16)`, with associated data binding
  * it to where it belongs (`ad.ts`). No Convex import: the `./envelope` entry
  * re-exports this for code outside Convex.
+ *
+ * Best effort at not leaving key or plaintext bytes behind: every byte copy
+ * this module makes (the key bytes handed to `importKey`, the plaintext
+ * handed to `encrypt`, the bytes `decrypt` opens to, a released key
+ * decoded) is zeroed once WebCrypto or the caller is done with it. The
+ * caller's own arrays, the arrays returned to it and every string (a
+ * value, or a key as base64) are not: strings can't be zeroed, and the
+ * runtime may hold copies of its own.
  */
 
 /** The version byte of the stored formats. */
@@ -41,13 +49,16 @@ async function aesKey(
       `${what} must be ${KEY_BYTES} bytes; this one is ${raw.length}`,
     );
   }
-  return subtle().importKey(
-    "raw",
-    new Uint8Array(raw),
-    { name: "AES-GCM" },
-    false,
-    [usage],
-  );
+  // WebCrypto copies the key bytes when called, so the copy made here is
+  // zeroed once the import is done, whatever its outcome.
+  const copy = new Uint8Array(raw);
+  try {
+    return await subtle().importKey("raw", copy, { name: "AES-GCM" }, false, [
+      usage,
+    ]);
+  } finally {
+    copy.fill(0);
+  }
 }
 
 /** A fresh random 96-bit nonce. */
@@ -68,13 +79,19 @@ async function seal(
     );
   }
   const iv = new Uint8Array(nonce);
-  const sealed = new Uint8Array(
-    await subtle().encrypt(
-      { name: "AES-GCM", iv, additionalData: ad, tagLength: TAG_BYTES * 8 },
-      key,
-      new Uint8Array(plaintext),
-    ),
-  );
+  const copy = new Uint8Array(plaintext);
+  let sealed: Uint8Array;
+  try {
+    sealed = new Uint8Array(
+      await subtle().encrypt(
+        { name: "AES-GCM", iv, additionalData: ad, tagLength: TAG_BYTES * 8 },
+        key,
+        copy,
+      ),
+    );
+  } finally {
+    copy.fill(0);
+  }
   const out = new Uint8Array(HEADER_BYTES + sealed.length);
   out[0] = FORMAT_VERSION;
   out.set(iv, 1);
@@ -130,7 +147,12 @@ export async function sealWithNonce(
   nonce: Uint8Array,
 ): Promise<string> {
   const key = await aesKey(dek, "encrypt", "a data key");
-  return seal(key, valueAd(ref), utf8(plaintext), nonce);
+  const bytes = utf8(plaintext);
+  try {
+    return await seal(key, valueAd(ref), bytes, nonce);
+  } finally {
+    bytes.fill(0);
+  }
 }
 
 /** `plaintext` sealed under the group's `dek` for `ref`, with a fresh random nonce. */
@@ -158,6 +180,8 @@ export async function openValue(
     return fromUtf8(plain);
   } catch {
     throw integrityFailed(ref);
+  } finally {
+    plain.fill(0);
   }
 }
 
@@ -233,6 +257,7 @@ export async function unwrapDek(
   const key = await aesKey(kek, "decrypt", "a KEK");
   const dek = await open(key, dekAd(b, version), wrapped);
   if (dek === null || dek.length !== KEY_BYTES) {
+    dek?.fill(0);
     throw wrappedDekIntegrityFailed(b);
   }
   return dek;
@@ -281,22 +306,31 @@ export async function openSealed(
   } catch {
     dek = new Uint8Array(0);
   }
-  if (dek.length !== KEY_BYTES) {
-    throw new SecretsError(
-      "invalid_argument",
-      `the released key for ${where} is not ${KEY_BYTES} bytes of standard base64`,
-      at,
+  try {
+    if (dek.length !== KEY_BYTES) {
+      throw new SecretsError(
+        "invalid_argument",
+        `the released key for ${where} is not ${KEY_BYTES} bytes of standard base64`,
+        at,
+      );
+    }
+    // `allSettled`, so `dek` is zeroed only once no open still needs it.
+    const results = await Promise.allSettled(
+      sealed.secrets.map(
+        async (s) =>
+          [
+            s.name,
+            await openValue(dek, { ...at, name: s.name }, s.ciphertext),
+          ] as const,
+      ),
     );
+    const entries = results.map((r) => {
+      if (r.status === "rejected") throw r.reason;
+      return r.value;
+    });
+    // `fromEntries` defines own properties, so a secret named `__proto__` is kept.
+    return Object.fromEntries(entries);
+  } finally {
+    dek.fill(0);
   }
-  const entries = await Promise.all(
-    sealed.secrets.map(
-      async (s) =>
-        [
-          s.name,
-          await openValue(dek, { ...at, name: s.name }, s.ciphertext),
-        ] as const,
-    ),
-  );
-  // `fromEntries` defines own properties, so a secret named `__proto__` is kept.
-  return Object.fromEntries(entries);
 }
