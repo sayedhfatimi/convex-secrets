@@ -41,7 +41,7 @@ A value moved to another name, group or tenant, or a wrapped DEK moved to anothe
 }
 ```
 
-The `cs:` keys are the component's own; a keyring's fixed `context` keys may not start with `cs:`. The context holds identifiers only, never a value, because KMS writes it in plain text to CloudTrail. An IAM policy can condition on it, for example with `kms:EncryptionContext:cs:group`.
+The `cs:` keys are the component's own; a keyring's fixed `context` keys may not start with `cs:` in any letter case, and no two may differ only by case, since IAM matches context key names case-insensitively. The context holds identifiers only, never a value, because KMS writes it in plain text to CloudTrail. An IAM policy can condition on it, for example with `kms:EncryptionContext:cs:group`.
 
 ## Released keys
 

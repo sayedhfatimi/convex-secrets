@@ -206,6 +206,9 @@ export function fixedContextProblem(context: unknown): string | null {
     return `context has ${entries.length} entries; the limit is ${MAX_CONTEXT_ENTRIES}`;
   }
   // Entries are named by position (1-based), never by key or value.
+  // IAM matches context key names case-insensitively, so keys are compared
+  // lower-cased (they are ASCII by the time they are compared).
+  const seen = new Map<string, number>();
   for (const [i, [key, value]] of entries.entries()) {
     const entry = `context entry ${i + 1}`;
     if (!PRINTABLE_ASCII.test(key) || key.length > MAX_CONTEXT_CHARS) {
@@ -214,10 +217,16 @@ export function fixedContextProblem(context: unknown): string | null {
     if (
       key.startsWith("$") ||
       key.startsWith("_") ||
-      key.startsWith(CONTEXT_PREFIX)
+      key.toLowerCase().startsWith(CONTEXT_PREFIX)
     ) {
-      return `${entry}: its key may not start with "$", "_" or "${CONTEXT_PREFIX}" (the component's own)`;
+      return `${entry}: its key may not start with "$", "_" or "${CONTEXT_PREFIX}" in any letter case ("${CONTEXT_PREFIX}" is the component's own)`;
     }
+    const folded = key.toLowerCase();
+    const first = seen.get(folded);
+    if (first !== undefined) {
+      return `${entry}: its key differs only by letter case from that of entry ${first}; IAM matches context key names case-insensitively`;
+    }
+    seen.set(folded, i + 1);
     if (typeof value !== "string" || [...value].length > MAX_CONTEXT_CHARS) {
       return `${entry}: its value must be a string of at most ${MAX_CONTEXT_CHARS} characters`;
     }
