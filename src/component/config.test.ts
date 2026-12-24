@@ -147,6 +147,8 @@ describe("testEndpoints", () => {
     "http://134744072",
     "http://10.0.0.1@evil.test",
     "http://user:pw@10.0.0.1",
+    "http://[2001:db8::1]",
+    "http://[::ffff:8.8.8.8]",
     "http://10.0.0.1/?x=1",
     "ftp://10.0.0.1",
     "not a url",

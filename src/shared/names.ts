@@ -1,11 +1,13 @@
 import type { SecretsOptions } from "./convexTypes.js";
 import { testEndpointProblem } from "./endpoints.js";
-import { SecretsError } from "./errors.js";
+import { SecretsError, type SecretsErrorFields } from "./errors.js";
 import {
   CONTEXT_PREFIX,
+  type Credentials,
   MAX_CONTEXT_CHARS,
   MAX_CONTEXT_ENTRIES,
   MAX_NAME_CHARS,
+  type Purpose,
 } from "./types.js";
 
 /** Name rules for keyrings, tenants, groups and secrets, and the options check. */
@@ -114,6 +116,78 @@ export function parseKeyArn(arn: unknown): ParsedKeyArn {
   if (!s.startsWith("arn:"))
     invalid(`a bare key id names no region: use the key ARN, ${shape}`);
   return invalid(`a KMS key must be a key ARN, ${shape}`);
+}
+
+// ---------------------------------------------------------------------------
+// The credentials callback's answer
+// ---------------------------------------------------------------------------
+
+/**
+ * The purposes that choose a target key, for which a `keyArn` in the
+ * callback's answer (a tenant's own key) is honoured. Never `unwrap`, which
+ * pins the ARN stored with the group (D1), nor anything else.
+ */
+const TARGET_PURPOSES: ReadonlySet<Purpose> = new Set<Purpose>([
+  "generate",
+  "wrap",
+  "rewrap",
+]);
+
+const isText = (x: unknown): x is string => typeof x === "string" && x !== "";
+
+/**
+ * A credentials callback's (non-null) answer for one call, checked, as the
+ * provider gets it: only the known fields, so nothing else the callback
+ * returned travels on. Never echoes a value.
+ *
+ * - No non-empty `accessKeyId` and `secretAccessKey`, or an empty or
+ *   non-string `sessionToken`: `credentials_failed`.
+ * - `keyArn` is kept only for `generate`, `wrap` and `rewrap`, and then
+ *   must be a key ARN (`parseKeyArn`: an alias can be repointed), else
+ *   `invalid_argument` naming the keyring, never the ARN. For any other
+ *   purpose it is dropped unread, so a misconfigured tenant key can't break
+ *   reads.
+ */
+export function readCredentials(
+  answer: unknown,
+  purpose: Purpose,
+  fields: SecretsErrorFields & { keyring: string },
+): Credentials {
+  const { keyring } = fields;
+  const c = (
+    typeof answer === "object" && answer !== null ? answer : {}
+  ) as Record<string, unknown>;
+  if (
+    !isText(c.accessKeyId) ||
+    !isText(c.secretAccessKey) ||
+    (c.sessionToken !== undefined && !isText(c.sessionToken))
+  ) {
+    throw new SecretsError(
+      "credentials_failed",
+      `the credentials callback of keyring "${keyring}" returned no usable AWS access key id and secret`,
+      fields,
+    );
+  }
+  const out: Credentials = {
+    accessKeyId: c.accessKeyId,
+    secretAccessKey: c.secretAccessKey,
+  };
+  if (c.sessionToken !== undefined) out.sessionToken = c.sessionToken;
+  if (c.keyArn !== undefined && TARGET_PURPOSES.has(purpose)) {
+    try {
+      parseKeyArn(c.keyArn);
+    } catch (e) {
+      // `parseKeyArn` names the expected shape, never the value.
+      const why = e instanceof SecretsError ? `: ${e.message}` : "";
+      throw new SecretsError(
+        "invalid_argument",
+        `keyring "${keyring}": the credentials callback returned a keyArn that is not a KMS key ARN${why}`,
+        fields,
+      );
+    }
+    out.keyArn = c.keyArn as string;
+  }
+  return out;
 }
 
 const PRINTABLE_ASCII = /^[\x20-\x7e]+$/;

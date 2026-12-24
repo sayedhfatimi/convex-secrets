@@ -25,36 +25,29 @@ export type AwsEnvCredentialNames = {
  * // credentials: { query: internal.secrets.awsCredentials }
  * ```
  *
- * Every named variable unset (missing or empty) answers `null`: this
- * deployment has no AWS key, and the component refuses the call with
- * `credentials_failed`. Only some of them set (an optional `sessionToken`
- * included) throws naming the unset ones, never a value; the component
- * passes on only `credentials_failed`. It returns no `keyArn`: one key
- * serves every tenant.
+ * Either key variable (`accessKeyId` or `secretAccessKey`) unset (missing
+ * or empty) answers `null`: this deployment has no AWS key, and the
+ * component refuses the call with `credentials_failed`. A named
+ * `sessionToken` variable that is unset is left out, as the token is
+ * optional. It returns no `keyArn`: one key serves every tenant.
  */
 export function awsEnvCredentials(names: AwsEnvCredentialNames) {
   return internalQueryGeneric({
     args: credentialsArgs,
     returns: vCredentials,
     handler: async (): Promise<Credentials | null> => {
-      // An optional name given as `undefined` names no variable.
-      const mapped = Object.values(names).filter(
-        (name): name is string => typeof name === "string",
-      );
-      const unset = mapped.filter((name) => !process.env[name]);
-      if (unset.length === mapped.length) return null;
-      if (unset.length > 0) {
-        throw new Error(
-          `environment variable${unset.length === 1 ? "" : "s"} ${unset.join(", ")} ${unset.length === 1 ? "is" : "are"} not set`,
-        );
+      const read = (name: string | undefined) =>
+        name === undefined ? undefined : process.env[name] || undefined;
+      const accessKeyId = read(names.accessKeyId);
+      const secretAccessKey = read(names.secretAccessKey);
+      if (accessKeyId === undefined || secretAccessKey === undefined) {
+        return null;
       }
-      const read = (name: string): string => process.env[name] as string;
+      const sessionToken = read(names.sessionToken);
       return {
-        accessKeyId: read(names.accessKeyId),
-        secretAccessKey: read(names.secretAccessKey),
-        ...(names.sessionToken === undefined
-          ? {}
-          : { sessionToken: read(names.sessionToken) }),
+        accessKeyId,
+        secretAccessKey,
+        ...(sessionToken === undefined ? {} : { sessionToken }),
       };
     },
   });

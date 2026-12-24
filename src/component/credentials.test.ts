@@ -56,6 +56,8 @@ async function thrown(p: Promise<unknown>) {
   };
 }
 
+const CONSOLE = ["log", "info", "warn", "error", "debug"] as const;
+
 const ALL: Purpose[] = [
   "generate",
   "unwrap",
@@ -91,6 +93,7 @@ describe("credentialsFor", () => {
 
   test("null credentials is credentials_failed without callback text", async () => {
     const { inAction, config } = await setup();
+    const logs = CONSOLE.map((m) => vi.spyOn(console, m));
     script.respond = () => null;
     const nulled = await inAction((ctx) =>
       thrown(credentialsFor(ctx, config, "users", "unwrap", ARN, "t1")),
@@ -118,7 +121,6 @@ describe("credentialsFor", () => {
       { accessKeyId: TEST_KEY_ID },
       { accessKeyId: "", secretAccessKey: TEST_SECRET },
       { accessKeyId: TEST_KEY_ID, secretAccessKey: 7 },
-      { accessKeyId: TEST_KEY_ID, secretAccessKey: TEST_SECRET, keyArn: "" },
       {
         accessKeyId: TEST_KEY_ID,
         secretAccessKey: TEST_SECRET,
@@ -134,6 +136,9 @@ describe("credentialsFor", () => {
       expect(e.message).not.toContain(TEST_SECRET);
       expect(e.message).not.toContain(TEST_KEY_ID);
     }
+    // Nothing was logged on the way.
+    for (const spy of logs) expect(spy).not.toHaveBeenCalled();
+    for (const spy of logs) spy.mockRestore();
   });
 
   test("tenant keyArn honoured for generate, wrap and rewrap, never unwrap", async () => {
@@ -185,13 +190,17 @@ describe("credentialsFor", () => {
 
   test("alias keyArn from the callback refused", async () => {
     const { inAction, config } = await setup();
-    for (const keyArn of [ALIAS, "alias/tenant-key", "1234abcd", "not-arn"]) {
-      script.respond = () => ({
-        accessKeyId: TEST_KEY_ID,
-        secretAccessKey: TEST_SECRET,
-        keyArn,
-      });
-      for (const purpose of ["generate", "unwrap"] as const) {
+    const keys = { accessKeyId: TEST_KEY_ID, secretAccessKey: TEST_SECRET };
+    for (const keyArn of [
+      ALIAS,
+      "alias/tenant-key",
+      "1234abcd",
+      "not-arn",
+      "",
+    ]) {
+      script.respond = () => ({ ...keys, keyArn });
+      // Refused where it would be used: a purpose choosing the target key.
+      for (const purpose of ["generate", "wrap", "rewrap"] as const) {
         const e = await inAction((ctx) =>
           thrown(credentialsFor(ctx, config, "users", purpose, ARN, "t1")),
         );
@@ -199,8 +208,16 @@ describe("credentialsFor", () => {
         expect(e.keyring).toBe("users");
         expect(e.message).toContain('keyring "users"');
         // Never the ARN the callback returned.
-        expect(e.message).not.toContain(keyArn);
+        if (keyArn !== "") expect(e.message).not.toContain(keyArn);
         expect(e.message).not.toContain(TEST_SECRET);
+      }
+      // Ignored, unvalidated, where it is never used (D1): a misconfigured
+      // tenant key can't break reads.
+      for (const purpose of ["unwrap", "release", "check"] as const) {
+        const got = await inAction((ctx) =>
+          credentialsFor(ctx, config, "users", purpose, ARN, "t1"),
+        );
+        expect(got, `${keyArn} ${purpose}`).toEqual(keys);
       }
     }
   });
@@ -240,12 +257,24 @@ describe("awsEnvCredentials", () => {
       accessKeyId: TEST_KEY_ID,
       secretAccessKey: TEST_SECRET,
     });
-    // A named session variable unset: only some set is a mistake, named.
-    const partial = await query("envCredentials:withSession", args).catch(
-      (e: Error) => e,
-    );
-    expect(String(partial)).toMatch(/TEST_AWS_SESSION is not set/);
-    expect(String(partial)).not.toContain(TEST_SECRET);
+    // A named session variable unset is simply left out (it is optional).
+    expect(await query("envCredentials:withSession", args)).toEqual({
+      accessKeyId: TEST_KEY_ID,
+      secretAccessKey: TEST_SECRET,
+    });
+    // Either key variable unset: no key on this deployment.
+    for (const [id, secret] of [
+      [TEST_KEY_ID, ""],
+      ["", TEST_SECRET],
+    ] as const) {
+      vi.stubEnv("TEST_AWS_KEY_ID", id);
+      vi.stubEnv("TEST_AWS_SECRET", secret);
+      vi.stubEnv("TEST_AWS_SESSION", "session");
+      expect(await query("envCredentials:withSession", args)).toBeNull();
+      expect(await query("envCredentials:withoutSession", args)).toBeNull();
+    }
+    vi.stubEnv("TEST_AWS_KEY_ID", TEST_KEY_ID);
+    vi.stubEnv("TEST_AWS_SECRET", TEST_SECRET);
 
     vi.stubEnv("TEST_AWS_SESSION", "session");
     expect(await query("envCredentials:withSession", args)).toEqual({
