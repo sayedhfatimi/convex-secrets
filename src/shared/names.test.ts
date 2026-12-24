@@ -54,18 +54,23 @@ const INVISIBLE = [
   0x034f, // combining grapheme joiner
   0x115f, // Hangul choseong filler
   0x1160, // Hangul jungseong filler
+  0x17b4, // Khmer inherent vowels
+  0x17b5,
   0x180e, // Mongolian vowel separator
   0x2061,
   0x2063, // invisible separator
   0x2064,
+  0x2065, // unassigned
   0x206a,
   0x206f,
   0x3164, // Hangul filler
+  0xffa0, // halfwidth Hangul filler
   0xfff9,
   0xfffb,
   0xe0001, // language tag
   0xe0020, // tag characters, outside the BMP
   0xe007f,
+  0xe0080, // unassigned, outside the BMP
 ].map((point) => ({
   label: `U+${point.toString(16).toUpperCase().padStart(4, "0")}`,
   name: `user:abc${String.fromCodePoint(point)}`,
