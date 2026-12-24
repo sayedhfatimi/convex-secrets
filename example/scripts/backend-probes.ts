@@ -23,6 +23,7 @@
  *     bunx --bun convex env set "$name" "$value" < /dev/null
  *   done
  *   bunx --bun convex env set SECRETS_KEKS "app:1:$(openssl rand -base64 32)" < /dev/null
+ *   bunx --bun convex env set EXAMPLE_PROBES 1 < /dev/null   # probes.ts refuses otherwise
  *   bunx --bun convex deploy -y
  *   bun run build                                   # the envelope entry's dist
  *   bun example/scripts/backend-probes.ts
@@ -97,7 +98,13 @@ function secret(value: string): string {
   return value;
 }
 
-/** Runs a `convex` subcommand (stdin closed); its stdout, or throws with its stderr. */
+/** How long one `convex` subcommand may take before it is killed. */
+const CLI_TIMEOUT_MS = 120_000;
+
+/**
+ * Runs a `convex` subcommand (stdin closed, killed after `CLI_TIMEOUT_MS`);
+ * its stdout, or throws with its stderr.
+ */
 function convex(sub: string, ...args: string[]): Promise<string> {
   return new Promise((done, fail) => {
     const child = spawn(
@@ -107,27 +114,50 @@ function convex(sub: string, ...args: string[]): Promise<string> {
     );
     let out = "";
     let err = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, CLI_TIMEOUT_MS);
     child.stdout.on("data", (d) => {
       out += d;
     });
     child.stderr.on("data", (d) => {
       err += d;
     });
-    child.on("close", (code) =>
-      code === 0
-        ? done(out)
-        : fail(
-            new Error(text(`convex ${sub} ${args[0] ?? ""}: ${err.trim()}`)),
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        fail(
+          new Error(
+            `convex ${sub} ${args[0] ?? ""}: no answer in ${CLI_TIMEOUT_MS / 1000}s`,
           ),
-    );
+        );
+      } else if (code === 0) {
+        done(out);
+      } else {
+        fail(new Error(text(`convex ${sub} ${args[0] ?? ""}: ${err.trim()}`)));
+      }
+    });
   });
 }
+
+/** A released data key in a function's printed answer (`"dek": "<base64>"`). */
+const DEK_FIELD = /"dek"\s*:\s*"([A-Za-z0-9+/=]+)"/g;
 
 /** Runs an app function (internal ones too: the CLI holds the admin key). */
 async function call<T>(fn: string, args: unknown = {}): Promise<T> {
   const out = await convex("run", fn, JSON.stringify(args));
+  // A released key is held (and masked) before anything else reads the
+  // answer, and a parse failure never quotes it.
+  for (const m of out.matchAll(DEK_FIELD)) secret(m[1] as string);
   // The CLI prints nothing for `null`.
-  return (out.trim() === "" ? null : JSON.parse(out)) as T;
+  if (out.trim() === "") return null as T;
+  try {
+    return JSON.parse(out) as T;
+  } catch {
+    throw new Error(`convex run ${fn}: the answer is not JSON`);
+  }
 }
 
 /** A deployment env variable, or "" when unset. */
@@ -285,6 +315,10 @@ await probe("env", async () => {
   );
 });
 
+/** The runtime's refusal of cryptographic randomness in a transaction, as the backend words it. */
+const RANDOMNESS_REFUSED =
+  "Can't use cryptographic randomness in queries and mutations";
+
 await probe("runtime refusal", async () => {
   // The probe mutation catches the refusal and answers it; a call that
   // throws (no such function, say) fails this probe.
@@ -293,7 +327,7 @@ await probe("runtime refusal", async () => {
   );
   check(
     "runtime: crypto.subtle.generateKey in a mutation is refused by the runtime",
-    "refused" in answer,
+    "refused" in answer && answer.refused.includes(RANDOMNESS_REFUSED),
     answer,
   );
 });
@@ -350,8 +384,8 @@ await probe("release", async () => {
     check("release: releaseKey and sealed", false, failed(released));
     return;
   }
+  // `call` already held the key (`DEK_FIELD`).
   const { key, sealed } = released.value;
-  secret(key.dek);
   const envelope = (await import(
     ENVELOPE
   )) as typeof import("../../src/envelope.js");
@@ -383,7 +417,7 @@ await probe("rotation", async () => {
   const seen = await call<Outcome<CheckReport>>("probes:check", {});
   const appSeen = seen.ok ? seen.value.find((r) => r.keyring === "app") : null;
   check(
-    "rotation: a second SECRETS_KEKS version and a new EXAMPLE_KMS_KEY_ID apply from the next call, with no redeploy",
+    "rotation: after convex env set (no redeploy) the next call sees SECRETS_KEKS versions 1 and 2, and existing values still read",
     appSeen?.versions?.join() === "1,2" &&
       gotValue(
         await call("probes:getInQuery", { group: envGroup, name: NAME }),
@@ -413,10 +447,10 @@ await probe("rotation", async () => {
       j?.finished === true &&
       j.error === undefined &&
       j.unavailableCount === 0 &&
-      j.done >= 1,
+      j.done === 1,
   );
   check(
-    "rotation: rotateKek on app and users finishes with every group re-wrapped and none unavailable",
+    "rotation: rotateKek on app and users finishes, each re-wrapping its one group, none unavailable",
     finished,
     Object.fromEntries(
       Object.entries(jobs).map(([k, j]) => [

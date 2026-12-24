@@ -15,7 +15,16 @@ import { secretsFor } from "./secrets";
  * code and message, so the probe script can check it. All internal: only the
  * admin key reaches them. They read and release test values the probes
  * themselves put; they are not samples, and the docs copy nothing from here.
+ * Each refuses unless the deployment's `EXAMPLE_PROBES` is `1` (set by CI's
+ * `backend` job and the local probe run, nowhere else).
  */
+
+/** Throws unless this deployment runs the backend probes. */
+function probesOnly(): void {
+  if (process.env.EXAMPLE_PROBES !== "1") {
+    throw new Error("probe functions are off: EXAMPLE_PROBES is not 1");
+  }
+}
 
 const vOutcome = v.union(
   v.object({ ok: v.literal(true), value: v.any() }),
@@ -25,6 +34,7 @@ type Outcome = Infer<typeof vOutcome>;
 
 /** `fn`'s value (`null` for none), or the `SecretsError` it threw. */
 async function outcome(fn: () => Promise<unknown>): Promise<Outcome> {
+  probesOnly();
   try {
     return { ok: true, value: (await fn()) ?? null };
   } catch (e) {
@@ -79,6 +89,7 @@ export const generateKeyInMutation = internalMutation({
     v.object({ refused: v.string() }),
   ),
   handler: async () => {
+    probesOnly();
     try {
       await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, [
         "encrypt",
@@ -111,7 +122,10 @@ export const rotateKek = internalMutation({
 
 export const job = internalQuery({
   args: { jobId: v.string() },
-  handler: (ctx, args) => secretsFor().job(ctx, args),
+  handler: (ctx, args) => {
+    probesOnly();
+    return secretsFor().job(ctx, args);
+  },
 });
 
 export const check = internalAction({
