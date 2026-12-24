@@ -3,7 +3,6 @@ import { sealValue } from "../crypto/envelope.js";
 import { providerFor } from "../providers/registry.js";
 import { fromConvexError } from "../shared/convexErrors.js";
 import { SecretsError } from "../shared/errors.js";
-import { assertKeyringName } from "../shared/names.js";
 import {
   type JobStatus,
   MAX_SECRETS_PER_GROUP,
@@ -18,7 +17,7 @@ import {
   vUnavailableGroup,
 } from "../shared/validators.js";
 import { internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import {
   type ActionCtx,
   action,
@@ -36,6 +35,7 @@ import {
   bindingOf,
   boundary,
   configArgs,
+  declaredKeyring,
   dekInAction,
   describeGroup,
   findGroup,
@@ -58,33 +58,17 @@ import { openSecret, refOf, withDek } from "./secrets.js";
 /** How many times a step re-reads a group that changed under it. */
 const MAX_ATTEMPTS = 3;
 
-/** A failure as a job row keeps it: its code and message (identifiers only). */
-function reasonOf(e: unknown): string {
+/**
+ * A failure as a job row keeps it: its code and message (identifiers
+ * only). Anything else is not echoed (its text may hold anything): only
+ * the group it happened on, when there was one.
+ */
+function reasonOf(e: unknown, at?: { tenant?: string; group: string }): string {
   const err = fromConvexError(e);
-  return err instanceof SecretsError
-    ? `${err.code}: ${err.message}`
-    : "unexpected error";
-}
-
-/** `invalid_argument` unless `keyring` is declared in `config`. */
-function assertDeclared(
-  config: Pick<SecretsConfig, "keyrings">,
-  keyring: string,
-  where: { tenant?: string; group?: string } = {},
-) {
-  assertKeyringName(keyring);
-  if (!Object.hasOwn(config.keyrings, keyring)) {
-    throw new SecretsError(
-      "invalid_argument",
-      `keyring "${keyring}" is not declared`,
-      {
-        keyring,
-        ...(where.tenant === undefined ? {} : { tenant: where.tenant }),
-        ...(where.group === undefined ? {} : { group: where.group }),
-      },
-    );
-  }
-  return config.keyrings[keyring] as SecretsConfig["keyrings"][string];
+  if (err instanceof SecretsError) return `${err.code}: ${err.message}`;
+  return at === undefined
+    ? "unexpected error"
+    : `unexpected error while re-wrapping ${describeGroup(at)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -103,7 +87,7 @@ export const rotateKek = mutation({
   returns: v.object({ jobId: v.string() }),
   handler: (ctx, a) =>
     boundary(async () => {
-      assertDeclared(a.config, a.keyring);
+      declaredKeyring(a.config, a.keyring);
       await recordConfig(ctx, a.config, a.hash);
       const open = await ctx.db
         .query("jobs")
@@ -132,7 +116,10 @@ export const rotateKek = mutation({
     }),
 });
 
-/** The job's keyring, cursor and config, for a page; null when gone or finished. */
+/**
+ * The job's keyring, cursor, config and config hash, for a page; null when
+ * gone or finished.
+ */
 export const pageStart = internalQuery({
   args: { jobId: v.id("jobs") },
   handler: (ctx, { jobId }) =>
@@ -143,6 +130,7 @@ export const pageStart = internalQuery({
       return {
         keyring: job.keyring,
         cursor: job.cursor ?? null,
+        hash: job.configHash,
         config: await configForRow(ctx, job),
       };
     }),
@@ -175,21 +163,51 @@ export const groupById = internalQuery({
 });
 
 /**
+ * Where a page stands: its job, the config hash it runs under and the
+ * cursor it started from. Its writes land only while the job is still
+ * there, unfinished, under that config and at that cursor; otherwise the
+ * page was superseded (the job resumed under another config, or another
+ * page moved it on) and it stops with nothing more written.
+ */
+type PageAt = { jobId: Id<"jobs">; hash: string; from: string | null };
+
+const vPageAt = {
+  jobId: v.id("jobs"),
+  hash: v.string(),
+  from: v.union(v.string(), v.null()),
+};
+
+/** Whether the page at `at` is still the job's current one. */
+function current(
+  job: Doc<"jobs"> | null,
+  at: { hash: string; from: string | null },
+): job is Doc<"jobs"> {
+  return (
+    job !== null &&
+    !job.finished &&
+    job.configHash === at.hash &&
+    (job.cursor ?? null) === at.from
+  );
+}
+
+/**
  * One page of a job: each group re-wrapped (or found already on target),
  * a group's own failure listed in the job, never skipped silently. A
  * failure of the page as a whole (the config, KMS unavailable, anything not
  * about one group) writes the job's `error` and leaves it unfinished, to be
- * resumed by `rotateKek`. Its args are the job id only.
+ * resumed by `rotateKek`. A page superseded meanwhile stops at once,
+ * writing nothing more. Its args are the job id only.
  */
 export const page = internalAction({
   args: { jobId: v.id("jobs") },
   returns: v.null(),
   handler: async (ctx, { jobId }) => {
-    let from: string | null | undefined;
+    let at: PageAt | undefined;
+    let processing: GroupRow | undefined;
     try {
       const start = await ctx.runQuery(internal.rotation.pageStart, { jobId });
       if (start === null) return null;
-      from = start.cursor;
+      at = { jobId, hash: start.hash, from: start.cursor };
       const groups = await ctx.runQuery(internal.rotation.groupsPage, {
         keyring: start.keyring,
         cursor: start.cursor,
@@ -198,14 +216,10 @@ export const page = internalAction({
       let done = 0;
       const failed: UnavailableGroup[] = [];
       for (const row of groups.page) {
+        processing = row;
+        let result: Awaited<ReturnType<typeof rekeyGroup>>;
         try {
-          const result = await rekeyGroup(
-            ctx,
-            start.config,
-            start.keyring,
-            row,
-          );
-          if (result !== "gone") done++;
+          result = await rekeyGroup(ctx, start.config, start.keyring, row, at);
         } catch (e) {
           const err = fromConvexError(e);
           // Not about this group: the page fails, and is tried again whole.
@@ -220,11 +234,14 @@ export const page = internalAction({
             group: row.group,
             reason: reasonOf(err),
           });
+          continue;
         }
+        if (result === "superseded") return null;
+        if (result !== "gone") done++;
       }
+      processing = undefined;
       await ctx.runMutation(internal.rotation.advance, {
-        jobId,
-        from: start.cursor,
+        ...at,
         cursor: groups.continueCursor,
         isDone: groups.isDone,
         done,
@@ -233,8 +250,8 @@ export const page = internalAction({
     } catch (e) {
       await ctx.runMutation(internal.rotation.fail, {
         jobId,
-        ...(from === undefined ? {} : { from }),
-        error: reasonOf(e),
+        ...(at === undefined ? {} : { hash: at.hash, from: at.from }),
+        error: reasonOf(e, processing),
       });
     }
     return null;
@@ -244,15 +261,17 @@ export const page = internalAction({
 /**
  * Re-wraps one group under its keyring's current key, its DEK unchanged:
  * `skipped` when already there, `gone` when the group was deleted or moved
- * away meanwhile. The write checks the wrapped DEK is the one re-wrapped,
- * else the group is read again, at most `MAX_ATTEMPTS` times.
+ * away meanwhile, `superseded` when the page no longer holds the job (then
+ * nothing is written). The write checks the wrapped DEK is the one
+ * re-wrapped, else the group is read again, at most `MAX_ATTEMPTS` times.
  */
 async function rekeyGroup(
   ctx: ActionCtx,
   config: SecretsConfig,
   keyring: string,
   first: GroupRow,
-): Promise<"rotated" | "skipped" | "gone"> {
+  at: PageAt,
+): Promise<"rotated" | "skipped" | "gone" | "superseded"> {
   let row: GroupRow | null = first;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     if (attempt > 0) {
@@ -268,13 +287,14 @@ async function rekeyGroup(
     );
     if (next === null) return "skipped";
     const written = await ctx.runMutation(internal.rotation.rewrapped, {
+      ...at,
       groupId: row._id,
       keyring,
-      from: row.wrappedDek,
+      wrappedFrom: row.wrappedDek,
       wrappedDek: next.wrappedDek,
       kek: next.kek,
     });
-    if (written) return "rotated";
+    if (written !== "changed") return written;
   }
   throw new SecretsError(
     "invalid_argument",
@@ -283,24 +303,34 @@ async function rekeyGroup(
   );
 }
 
-/** Stores a re-wrapped DEK if the group still holds the one re-wrapped; `kek_rotated`. */
+/**
+ * Stores a re-wrapped DEK if the page still holds the job (else
+ * `superseded`, nothing written) and the group still holds the wrapping
+ * that was re-wrapped (else `changed`); `kek_rotated`.
+ */
 export const rewrapped = internalMutation({
   args: {
+    ...vPageAt,
     groupId: v.id("groups"),
     keyring: v.string(),
-    from: v.string(),
+    wrappedFrom: v.string(),
     wrappedDek: v.string(),
     kek: vKekRef,
   },
-  returns: v.boolean(),
+  returns: v.union(
+    v.literal("rotated"),
+    v.literal("changed"),
+    v.literal("superseded"),
+  ),
   handler: async (ctx, a) => {
+    if (!current(await ctx.db.get(a.jobId), a)) return "superseded";
     const row = await ctx.db.get(a.groupId);
     if (
       row === null ||
       row.keyring !== a.keyring ||
-      row.wrappedDek !== a.from
+      row.wrappedDek !== a.wrappedFrom
     ) {
-      return false;
+      return "changed";
     }
     await ctx.db.patch(row._id, {
       wrappedDek: a.wrappedDek,
@@ -308,19 +338,18 @@ export const rewrapped = internalMutation({
       updatedAt: Date.now(),
     });
     await recordEvent(ctx, { kind: "kek_rotated", ...groupFieldsOf(row) });
-    return true;
+    return "rotated";
   },
 });
 
 /**
- * Records a page and schedules the next, or finishes the job; only if the
- * job is still at the cursor the page started from (else another page got
- * there first, and this one's work is dropped: false).
+ * Records a page (clearing any error a superseded page left) and schedules
+ * the next, or finishes the job; only if the page still holds the job
+ * (else its work is dropped: false).
  */
 export const advance = internalMutation({
   args: {
-    jobId: v.id("jobs"),
-    from: v.union(v.string(), v.null()),
+    ...vPageAt,
     cursor: v.string(),
     isDone: v.boolean(),
     done: v.number(),
@@ -329,9 +358,7 @@ export const advance = internalMutation({
   returns: v.boolean(),
   handler: async (ctx, a) => {
     const job = await ctx.db.get(a.jobId);
-    if (job === null || job.finished || (job.cursor ?? null) !== a.from) {
-      return false;
-    }
+    if (!current(job, a)) return false;
     const now = Date.now();
     await ctx.db.patch(a.jobId, {
       cursor: a.cursor,
@@ -341,6 +368,7 @@ export const advance = internalMutation({
         MAX_UNAVAILABLE_LISTED,
       ),
       unavailableCount: job.unavailableCount + a.failed.length,
+      error: undefined,
       finished: a.isDone,
       ...(a.isDone ? { finishedAt: now } : {}),
     });
@@ -354,12 +382,14 @@ export const advance = internalMutation({
 });
 
 /**
- * Writes a failed page's error to the job, which stays unfinished; not when
- * the job has moved past the page's cursor meanwhile (`from`, when known).
+ * Writes a failed page's error to the job, which stays unfinished; ignored
+ * when the page no longer holds the job (`hash` and `from`, known once the
+ * page has read the job; a page that failed before that writes it anyway).
  */
 export const fail = internalMutation({
   args: {
     jobId: v.id("jobs"),
+    hash: v.optional(v.string()),
     from: v.optional(v.union(v.string(), v.null())),
     error: v.string(),
   },
@@ -367,7 +397,12 @@ export const fail = internalMutation({
   handler: async (ctx, a) => {
     const job = await ctx.db.get(a.jobId);
     if (job === null || job.finished) return null;
-    if (a.from !== undefined && (job.cursor ?? null) !== a.from) return null;
+    if (
+      a.hash !== undefined &&
+      !current(job, { hash: a.hash, from: a.from ?? null })
+    ) {
+      return null;
+    }
     await ctx.db.patch(a.jobId, { error: a.error });
     return null;
   },
@@ -570,7 +605,7 @@ export const moveGroup = action({
   handler: (ctx, a) =>
     boundary(async () => {
       assertGroupRef(a);
-      const target = assertDeclared(a.config, a.to, a);
+      const target = declaredKeyring(a.config, a.to, a);
       const where = a.tenant === undefined ? {} : { tenant: a.tenant };
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         const row = await ctx.runQuery(internal.groups.load, {

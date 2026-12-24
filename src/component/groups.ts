@@ -145,6 +145,32 @@ function declOf(
     : undefined;
 }
 
+/**
+ * The keyring `keyring` as `config` declares it: its name checked, then
+ * `invalid_argument` (naming it, and the group `where` when given) unless
+ * it is declared.
+ */
+export function declaredKeyring(
+  config: Pick<SecretsConfig, "keyrings">,
+  keyring: string,
+  where: { tenant?: string; group?: string } = {},
+): KeyringConfig {
+  assertKeyringName(keyring);
+  const declared = declOf(config, keyring);
+  if (declared === undefined) {
+    throw new SecretsError(
+      "invalid_argument",
+      `keyring "${keyring}" is not declared`,
+      {
+        keyring,
+        ...(where.tenant === undefined ? {} : { tenant: where.tenant }),
+        ...(where.group === undefined ? {} : { group: where.group }),
+      },
+    );
+  }
+  return declared;
+}
+
 // ---------------------------------------------------------------------------
 // Provider contexts
 // ---------------------------------------------------------------------------
@@ -182,14 +208,7 @@ export function declaredFor(
   where: { tenant?: string; group: string },
 ): KeyringConfig {
   const fields = groupFields({ ...where, keyring });
-  const declared = declOf(config, keyring);
-  if (declared === undefined) {
-    throw new SecretsError(
-      "invalid_argument",
-      `keyring "${keyring}" is not declared`,
-      fields,
-    );
-  }
+  const declared = declaredKeyring(config, keyring, where);
   if (declared.kek !== kind) {
     throw new SecretsError(
       "invalid_argument",
@@ -297,15 +316,7 @@ export async function createIn(
   fresh?: { dek: Uint8Array; wrappedDek: string };
 }> {
   assertGroupRef(a);
-  assertKeyringName(a.keyring);
-  const decl = declOf(a.config, a.keyring);
-  if (decl === undefined) {
-    throw new SecretsError(
-      "invalid_argument",
-      `keyring "${a.keyring}" is not declared`,
-      groupFields(a),
-    );
-  }
+  const decl = declaredKeyring(a.config, a.keyring, a);
   const where = { ...(a.tenant === undefined ? {} : { tenant: a.tenant }) };
   const existing = await ctx.runQuery(internal.groups.load, {
     ...where,
