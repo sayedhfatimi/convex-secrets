@@ -19,10 +19,11 @@ import { fromBase64, fromUtf8, toBase64, utf8 } from "./bytes.js";
  * it to where it belongs (`ad.ts`). No Convex import: the `./envelope` entry
  * re-exports this for code outside Convex.
  *
- * Best effort at not leaving key or plaintext bytes behind: every byte copy
- * this module makes (the key bytes handed to `importKey`, the plaintext
- * handed to `encrypt`, the bytes `decrypt` opens to, a released key
- * decoded) is zeroed once WebCrypto or the caller is done with it. The
+ * Best effort at not leaving key or plaintext bytes behind: every copy of
+ * key or plaintext bytes this module makes (the key bytes handed to
+ * `importKey`, the plaintext handed to `encrypt`, the bytes `decrypt` opens
+ * to, a released key decoded) is zeroed once WebCrypto or the caller is
+ * done with it. The
  * caller's own arrays, the arrays returned to it and every string (a
  * value, or a key as base64) are not: strings can't be zeroed, and the
  * runtime may hold copies of its own.

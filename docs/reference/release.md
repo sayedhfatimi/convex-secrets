@@ -16,7 +16,7 @@ The group's DEK, unwrapped, for a worker your app trusts. It needs an action `ct
 - `args` (`GroupRef & { purpose: string }`), required:
   - `tenant` (`string`), optional. The group's tenant.
   - `group` (`string`), required. The group's name.
-  - `purpose` (`string`), required. Why the key is released, 1 to 128 printable characters (`worker`, `bot:<id>`), recorded on the event. Plain text, like every event field.
+  - `purpose` (`string`), required. Why the key is released, such as `worker` or `bot:<id>`: 1 to 128 printable characters, under the same rules as names ([Names and limits](../groups-and-secrets.md#names-and-limits)), recorded on the event. Plain text, like every event field.
 
 **Returns:** `Promise<ReleasedKey>`: `{ dek, dekVersion, formatVersion }`, the DEK as standard base64 of 32 bytes ([`ReleasedKey`](types.md#releasedkey)).
 
