@@ -332,7 +332,9 @@ export class Secrets {
   /**
    * Events (changes, releases, checks; never values), newest first: all, a
    * tenant's, or a group's (without `tenant`, the single-tenant group of that
-   * name). `limit` is 1 to 200, default 50; `cursor` continues a page.
+   * name). `limit` is 1 to 200, default 50; `cursor` continues a page. A cursor
+   * belongs to the filter (`tenant`/`group`) that produced it: reusing it with
+   * another filter, or passing a malformed one, fails.
    */
   async events(
     ctx: RunQueryCtx,
