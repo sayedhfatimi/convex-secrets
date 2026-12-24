@@ -4,8 +4,11 @@ import type { KmsOp } from "./sign.js";
  * Likely fixes for a KMS refusal, most likely first. AWS answers an alias
  * ARN in the IAM policy, a context condition that doesn't match, a missing
  * allow and a key policy without the IAM statement with the same implicit
- * deny, so this ranks causes and never claims one. The wording is refined by
- * the live captures (Task 15).
+ * deny, so this ranks causes and never claims one. Recorded live
+ * (2026-12-24): an alias ARN in the IAM policy and a context mismatch gave
+ * the identical `AccessDeniedException` ("… because no identity-based policy
+ * allows the kms:<Op> action. Go to <console link> for complete details …");
+ * the key-policy and other-account causes were not provoked.
  */
 
 /** The IAM actions an operation needs. */
