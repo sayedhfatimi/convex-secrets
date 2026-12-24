@@ -249,6 +249,12 @@ describe("releasing a key", () => {
       sealed: await secrets.sealed(ctx, { tenant: "t2", group: "bot" }),
     }));
     if (kms.sealed === null) throw new Error("sealed");
+    // The same from a real query ctx: no key needed, so no wrong_context.
+    expect(
+      await inQuery((ctx) =>
+        secrets.sealed(ctx, { tenant: "t2", group: "bot" }),
+      ),
+    ).toEqual(kms.sealed);
     expect(await openSealed(kms.released, kms.sealed)).toEqual({
       a: "kms-value",
     });
