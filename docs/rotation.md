@@ -53,7 +53,11 @@ export const rotation = internalQuery({
 
 A job doesn't revisit the groups it listed as unavailable. Fix what made them unavailable (restore the version, re-enable the key, fix the policy), then, once the job is `finished`, call `rotateKek` again: the new job skips every group already on the target and retries the rest.
 
-When a job is `finished` with `unavailableCount: 0`, run `rotateKek` once more before retiring the old key, and confirm that job, once finished, recorded no `kek_rotated` events ([Events](events.md)). A call that made a data key under the old key before the change (a new group, a `rotateGroup` or a `moveGroup` already running) can land after the first job passed its group, leaving that group under the old key; the second job moves it. When a job re-wraps nothing, every group is under the new key: an old env version can be removed from `SECRETS_KEKS`, and an old KMS key disabled, then (after a wait you choose) scheduled for deletion. A group still under a deleted key is lost.
+When a job is `finished` with `unavailableCount: 0`, run `rotateKek` once more before retiring the old key. A call that made a data key under the old key before the change (a new group, a `rotateGroup` or a `moveGroup` already running) can land after the first job passed its group, leaving that group under the old key; the second job moves it. So start the second job only once no call started before the change can still be running: a Convex action stops after 10 minutes, so wait at least that long after the change.
+
+To confirm, once the second job is `finished`: page `events` back, newest first, to the job's `startedAt` (from `job`), and look for a `kek_rotated` event with this keyring. None means it re-wrapped nothing. The job's `done` is not the signal: it counts the groups already on the new key too.
+
+When a job re-wraps nothing, every group is under the new key: an old env version can be removed from `SECRETS_KEKS`, and an old KMS key disabled, then (after a wait you choose) scheduled for deletion. A group still under a deleted key is lost.
 
 For a KMS keyring, `check()` can't confirm this: it probes only the keyring's declared `keyId`, never the older ARNs groups may still be stored under, so it reports nothing missing while an old key is still enabled ([Check](check.md#reading-a-report)). The second job is what confirms it.
 
