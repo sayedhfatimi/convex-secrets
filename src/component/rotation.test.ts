@@ -954,6 +954,63 @@ describe("DEK rotation", () => {
     ).toBe(2);
     expect(await read("c")).toMatchObject({ ok: true, value: "n-3" });
   });
+
+  test("rotateGroup yields to a KEK rotation that moved the group", async () => {
+    // The component on its own, so a provider hook can run a whole KEK
+    // rotation while the DEK rotation is between its generate and swap.
+    const t = convexTest(schema, componentModules);
+    const { config, hash } = await buildConfig({
+      keyrings: { app: { kek: "env" } },
+    });
+    const read = (name: string) => t.query(api.secrets.get, { ...ref, name });
+    await t.action(api.secrets.putAction, {
+      config,
+      hash,
+      ...ref,
+      name: "a",
+      value: "v-a",
+      keyring: "app",
+    });
+    // The first new DEK is made under version 1; then version 2 is added
+    // and the KEK rotation runs to the end, moving the group to version 2.
+    let generated = 0;
+    let jobId: string | undefined;
+    registerProvider("env", {
+      ...envProvider,
+      async generate(pc, b) {
+        generated++;
+        const made = await envProvider.generate(pc, b);
+        if (generated === 1) {
+          vi.stubEnv("SECRETS_KEKS", keks(1, 2));
+          ({ jobId } = await t.mutation(api.rotation.rotateKek, {
+            config,
+            hash,
+            keyring: "app",
+          }));
+          await runJobs(t);
+        }
+        return made;
+      },
+    });
+    expect(
+      await t.action(api.rotation.rotateGroup, { config, hash, ...ref }),
+    ).toEqual({ dekVersion: 2 });
+    if (jobId === undefined) throw new Error("no job");
+    expect(await t.query(api.rotation.job, { jobId })).toMatchObject({
+      done: 1,
+      unavailableCount: 0,
+      finished: true,
+    });
+    // The swap saw the job's re-wrap and made the DEK again, under version 2.
+    expect(generated).toBe(2);
+    const group = await t.run((ctx) => ctx.db.query("groups").first());
+    expect(group?.kek).toEqual({ kind: "env", version: 2 });
+    expect(group?.dekVersion).toBe(2);
+    expect(await read("a")).toMatchObject({ ok: true, value: "v-a" });
+    // Version 1 can go: nothing is left under it.
+    vi.stubEnv("SECRETS_KEKS", keks(2));
+    expect(await read("a")).toMatchObject({ ok: true, value: "v-a" });
+  });
 });
 
 describe("moving a group", () => {
