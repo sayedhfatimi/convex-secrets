@@ -5,7 +5,9 @@ import type {
   GenericQueryCtx,
 } from "convex/server";
 import type { ComponentApi } from "../component/_generated/component.js";
+import { fromConvexError } from "../shared/convexErrors.js";
 import type { SecretsOptions } from "../shared/convexTypes.js";
+import { SecretsError } from "../shared/errors.js";
 import { validateOptions } from "../shared/names.js";
 import type {
   CheckReport,
@@ -59,6 +61,9 @@ export type {
   UnavailableGroup,
 } from "../shared/types.js";
 export { credentialsArgs } from "../shared/validators.js";
+
+import { buildConfig } from "./config.js";
+
 export {
   type AwsEnvCredentialNames,
   awsEnvCredentials,
@@ -84,6 +89,31 @@ const notImplemented = (): never => {
   throw new Error("not implemented");
 };
 
+const asQuery = (ctx: RunQueryCtx) => ctx as QueryCtx;
+const asMutation = (ctx: RunMutationCtx) => ctx as MutationCtx;
+/** An action's ctx, or null for a query's or mutation's (no `runAction`). */
+const asAction = (ctx: RunQueryCtx): ActionCtx | null =>
+  "runAction" in ctx ? (ctx as ActionCtx) : null;
+
+/**
+ * Runs a component call, re-throwing the component's errors as the
+ * `SecretsError` they were (its code and fields), and anything else as is.
+ */
+async function call<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    throw fromConvexError(e);
+  }
+}
+
+/** `{ tenant? }`: present only when given, so no `undefined` reaches an args object. */
+const tenantOf = (a: { tenant?: Tenant }) =>
+  a.tenant === undefined ? {} : { tenant: a.tenant };
+
+const groupArgs = (a: GroupRef) => ({ ...tenantOf(a), group: a.group });
+const secretArgs = (a: SecretRef) => ({ ...groupArgs(a), name: a.name });
+
 /**
  * An app's handle on the secrets component:
  * `new Secrets(components.secrets, { keyrings: { … } })`.
@@ -105,51 +135,104 @@ export class Secrets {
    * Idempotent: a group already under the same keyring is returned with
    * `created: false`; under another keyring is `invalid_argument`.
    */
-  createGroup(
-    _ctx: RunActionCtx,
-    _args: GroupRef & { keyring: KeyringName },
+  async createGroup(
+    ctx: RunActionCtx,
+    args: GroupRef & { keyring: KeyringName },
   ): Promise<{ created: boolean; dekVersion: number }> {
-    return notImplemented();
+    return await call(async () =>
+      ctx.runAction(this.component.groups.create, {
+        ...(await buildConfig(this.options)),
+        ...groupArgs(args),
+        keyring: args.keyring,
+      }),
+    );
   }
 
   /**
    * Stores a value. From a mutation the group must exist and be an env
    * keyring's; from an action, `keyring` creates the group when missing.
    */
-  put(
-    _ctx: RunMutationCtx,
-    _args: SecretRef & {
+  async put(
+    ctx: RunMutationCtx,
+    args: SecretRef & {
       value: string;
       hint?: HintSpec;
       keyring?: KeyringName;
     },
   ): Promise<void> {
-    return notImplemented();
+    const put = {
+      ...secretArgs(args),
+      value: args.value,
+      ...(args.hint === undefined ? {} : { hint: args.hint }),
+      ...(args.keyring === undefined ? {} : { keyring: args.keyring }),
+    };
+    const inAction = asAction(ctx);
+    await call(async () => {
+      if (inAction !== null) {
+        await inAction.runAction(this.component.secrets.putAction, {
+          ...(await buildConfig(this.options)),
+          ...put,
+        });
+      } else {
+        await asMutation(ctx).runMutation(
+          this.component.secrets.putMutation,
+          put,
+        );
+      }
+    });
   }
 
   /** A secret's value, or `{ ok: false, reason: "not_found" }`. */
-  get(_ctx: RunQueryCtx, _args: SecretRef): Promise<GetResult> {
-    return notImplemented();
+  async get(ctx: RunQueryCtx, args: SecretRef): Promise<GetResult> {
+    const inAction = asAction(ctx);
+    return await call(async () =>
+      inAction !== null
+        ? inAction.runAction(this.component.secrets.getAction, {
+            ...(await buildConfig(this.options)),
+            ...secretArgs(args),
+          })
+        : asQuery(ctx).runQuery(this.component.secrets.get, secretArgs(args)),
+    );
   }
 
   /** A secret's value; `not_found` when missing. */
-  getOrThrow(_ctx: RunQueryCtx, _args: SecretRef): Promise<string> {
-    return notImplemented();
+  async getOrThrow(ctx: RunQueryCtx, args: SecretRef): Promise<string> {
+    const got = await this.get(ctx, args);
+    if (got.ok) return got.value;
+    throw new SecretsError(
+      "not_found",
+      `secret "${args.name}" in group "${args.group}"${
+        args.tenant === undefined ? "" : ` of tenant "${args.tenant}"`
+      } was not found`,
+      { ...tenantOf(args), group: args.group, secretName: args.name },
+    );
   }
 
   /** A group's secret names and hints, never values. */
-  list(_ctx: RunQueryCtx, _args: GroupRef): Promise<ListedSecret[]> {
-    return notImplemented();
+  async list(ctx: RunQueryCtx, args: GroupRef): Promise<ListedSecret[]> {
+    return await call(() =>
+      asQuery(ctx).runQuery(this.component.secrets.list, groupArgs(args)),
+    );
   }
 
   /** Deletes a secret; false when there was none. */
-  delete(_ctx: RunMutationCtx, _args: SecretRef): Promise<boolean> {
-    return notImplemented();
+  async delete(ctx: RunMutationCtx, args: SecretRef): Promise<boolean> {
+    return await call(() =>
+      asMutation(ctx).runMutation(
+        this.component.secrets.delete,
+        secretArgs(args),
+      ),
+    );
   }
 
   /** Deletes a group's secrets and its wrapped DEK; false when there was none. */
-  deleteGroup(_ctx: RunMutationCtx, _args: GroupRef): Promise<boolean> {
-    return notImplemented();
+  async deleteGroup(ctx: RunMutationCtx, args: GroupRef): Promise<boolean> {
+    return await call(() =>
+      asMutation(ctx).runMutation(
+        this.component.groups.delete,
+        groupArgs(args),
+      ),
+    );
   }
 
   /** The group's DEK, for a trusted worker; `release_refused` unless the keyring is `releasable`. */

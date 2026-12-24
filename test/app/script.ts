@@ -1,4 +1,8 @@
-import type { GenericActionCtx } from "convex/server";
+import type {
+  GenericActionCtx,
+  GenericMutationCtx,
+  GenericQueryCtx,
+} from "convex/server";
 import type { CredentialsArgs } from "../../src/shared/types.js";
 
 /**
@@ -22,14 +26,22 @@ export const script: {
   respond: (call: CredentialsCall) => unknown;
   /** What `act:run` does with its action ctx. */
   act: (ctx: GenericActionCtx<never>) => Promise<unknown>;
+  /** What `act:mutate` does with its mutation ctx. */
+  mutate: (ctx: GenericMutationCtx<never>) => Promise<unknown>;
+  /** What `act:read` does with its query ctx. */
+  read: (ctx: GenericQueryCtx<never>) => Promise<unknown>;
 } = {
   calls: [],
   respond: defaultRespond,
   act: async () => null,
+  mutate: async () => null,
+  read: async () => null,
 };
 
 export function resetScript(): void {
   script.calls = [];
   script.respond = defaultRespond;
   script.act = async () => null;
+  script.mutate = async () => null;
+  script.read = async () => null;
 }
