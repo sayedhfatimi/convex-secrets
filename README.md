@@ -1,3 +1,12 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sayedhfatimi/convex-secrets/main/docs/brand/convex-secrets.on-dark.svg">
+    <img alt="convex-secrets, a Valeon project" src="https://raw.githubusercontent.com/sayedhfatimi/convex-secrets/main/docs/brand/convex-secrets.svg" width="440">
+  </picture>
+</p>
+
+<p align="center"><strong>Secrets for Convex, any key.</strong></p>
+
 # @sayedhfatimi/convex-secrets
 
 <!-- START: Include on https://convex.dev/components -->
