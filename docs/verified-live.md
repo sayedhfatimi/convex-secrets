@@ -37,9 +37,9 @@ On 2026-12-24, before the live test, a desk spike called the component's KMS cal
 
 ## The live test against AWS KMS
 
-The live test ran on 2026-12-24 from 04:29:46 to 04:31:17 UTC. Its harness, in `test/live/` (its README is the runbook), is an app that mounts the component from this repo's source, deployed at commit `9e92323` to a throwaway Convex cloud dev deployment, where the component runs in Convex's default runtime. It used two throwaway symmetric KMS keys, A and B, in `us-east-1`, in one AWS account, and an IAM user of its own whose policy allows the context `instance` `lt-1` only. Every step reported `kmsEndpoint: "aws"`: no call went to a fake. Test values were random, made and compared inside the deployment; no step returned a value, and only step 5 returned a data key, piped straight into the script that opened it.
+The live test ran on 2026-12-24 from 04:29:46 to 04:31:17 UTC. Its harness, in `test/live/` (its README is the runbook), is an app that mounts the component from this repo's source, deployed at commit `9e92323` to a throwaway Convex cloud dev deployment, where the component runs in Convex's default runtime. It used two throwaway symmetric KMS keys, A and B, in `us-east-1`, in one AWS account, and an IAM user of its own whose policy allows the context `instance` `lt-1` only. Every step reported `kmsEndpoint: "aws"`: no call went to a fake. Test values were random and made inside the deployment. Steps 1 to 4 compared them there; step 5's were compared by SHA-256 hash in the Bun script, outside the deployment. No step returned a value, and only step 5 returned a data key, piped straight into the script that opened it.
 
-Every keyring carried the fixed context `{ instance: "lt-1" }`, except step 2's `lt-b2`. Groups were fresh for each step, most of them under a tenant.
+Every KMS keyring carried the fixed context `{ instance: "lt-1" }`, except step 2's `lt-b2`; the env keyring `lt-env` has no context. Groups were fresh for each step, most of them under a tenant.
 
 ### Step 1: a round trip
 
@@ -91,11 +91,11 @@ CloudTrail's event history for `us-east-1`, over the run's window, held 48 KMS e
 
 - **Context keys:** only `cs:group`, `cs:keyring` and `instance`, plus `cs:tenant` for tenants' groups. The calls without `cs:tenant` are the single-tenant group's and `check()`'s probe group's.
 - **Context values:** identifiers only. The keyrings' names, the step groups (`lt1-…`, `lt1s-…`, `lt3-…`, `lt4r-…`, `lt4m-…`, `lt4e-…`, `lt5-…`, each ending in its run id), `check()`'s probe group `cs:check`, the tenants `lt-tenant-<run id>`, and `instance` `lt-1`. No secret's name or value appears in any context.
-- **Refused calls are logged without their context.** The four `AccessDenied` events (two from step 2, two from step 3) carry no request parameters at all, so step 2's context `instance` `lt-2` never appears in CloudTrail. The record of a refusal is the error the app gets, which names the keyring, not the CloudTrail event.
+- **The refused calls were logged without their context.** The four `AccessDenied` events, all `GenerateDataKey` (two from step 2, two from step 3), carried no request parameters at all, so step 2's context `instance` `lt-2` never appeared in CloudTrail. That is what this run observed for these four calls, not a rule AWS documents. The record of a refusal is the error the app gets, which names the keyring, not the CloudTrail event.
 
 ### Timings
 
-Each figure is one operation's time as the live action measured it around the call, Convex's own function calls included. `check()`'s `latencyMs` is its KMS round trip alone.
+Each figure is one operation's time as the live action measured it around the call, Convex's own function calls included, with three exceptions: `check()`'s `latencyMs` is its KMS round trip alone; the rotation job's figures are the job's `finishedAt` minus its `startedAt`, as the component recorded them; and the opening and fetch figures were measured by the Bun script outside Convex.
 
 | Operation                                   | ms                                 |
 | ------------------------------------------- | ---------------------------------- |
@@ -116,7 +116,7 @@ Each figure is one operation's time as the live action measured it around the ca
 
 ## Not proven live
 
-- **A move between KMS keys in different AWS accounts.** It runs the same code as the move within one account above, with a second credentials callback, but it was not tested across accounts.
+- **A move between KMS keys across AWS accounts.** It runs the same code as the move within one account above, with a second credentials callback, but it was not tested across accounts.
 - **KEK rotation across regions or accounts** (the `Decrypt` and `Encrypt` fallback): unit-tested only. A move's `Decrypt` then `Encrypt` ran live; a rotation's fallback did not.
 - **Throttling**: KMS's request quotas were not provoked; the retries are unit-tested against the fake.
 - **Multi-Region keys** (`mrk-` ids): accepted, unit-tested only.
