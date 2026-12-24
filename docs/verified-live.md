@@ -2,7 +2,7 @@
 
 This page says what is checked today, what is not, and what the live test against real AWS KMS will prove. Green tests are not evidence that a service behaves as its documentation says, so a capability is called proven only once it has run against the real thing.
 
-**The live test against real AWS KMS has not run yet.** Until it has passed, the AWS KMS keyring is **experimental until its live test has passed**: its code runs against a fake KMS in every test, and its request signing and KMS's error replies were checked against real KMS from an app action ([below](#checked-against-real-aws-kms-from-an-app-action)), but no call has yet reached real KMS from the deployed component. The env keyring needs no outside service.
+**The live test against real AWS KMS has not run yet.** Until it has passed, the AWS KMS keyring is **experimental until its live test has passed**: its code runs against a fake KMS in every test, and its request signing and several of KMS's error replies were checked against real KMS from an app action ([below](#checked-against-real-aws-kms-from-an-app-action)), but no call has yet reached real KMS from the deployed component. The env keyring needs no outside service.
 
 ## What is checked today
 
@@ -31,7 +31,7 @@ On every pull request, CI's `backend` job deploys the example app to a real self
 On 2026-12-24, a desk spike called the component's KMS caller (`kmsCall`, at commit `f1fad9d`) from an action of an app on a Convex cloud dev deployment, against real KMS keys in `us-east-1`. That is the component's request code from an app action, **not yet the deployed component**, which the live test proves. It showed:
 
 - SigV4 signing accepted for every operation the component uses;
-- the error replies as KMS really sends them: `InvalidCiphertextException` (without a message), `IncorrectKeyException`, `InvalidSignatureException`, `UnrecognizedClientException`, `DisabledException`, a key pending deletion, `NotFoundException` for another region's key ARN, `MissingAuthenticationToken`, and `AccessDeniedException` as an HTTP 400 with its text in `Message`;
+- the error replies as KMS really sends them: `InvalidCiphertextException` (without a message), `IncorrectKeyException`, `InvalidSignatureException`, `UnrecognizedClientException`, `DisabledException`, a key pending deletion, `NotFoundException` for another region's key ARN, `MissingAuthenticationTokenException`, and `AccessDeniedException` as an HTTP 400 with its text in `Message`;
 - an IAM policy naming an alias ARN and an encryption-context condition that doesn't match give the identical denial, which is why `check()` ranks causes instead of naming one;
 - IAM evaluates a `kms:EncryptionContext:cs:keyring` condition on the component's context keys.
 
