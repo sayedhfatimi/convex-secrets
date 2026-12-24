@@ -3,5 +3,6 @@
   "body": {
     "__type": "SomethingNewException",
     "message": "A code this package has never seen."
-  }
+  },
+  "_source": "assumed (not provoked live)"
 }

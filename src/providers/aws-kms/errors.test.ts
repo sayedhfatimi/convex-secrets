@@ -136,3 +136,113 @@ describe("classifyKms", () => {
     });
   });
 });
+
+describe("classifyKms on the replies recorded live (2026-12-24, us-east-1)", () => {
+  test("every live error reply is an HTTP 400", () => {
+    for (const name of [
+      "generateDataKey.accessDenied",
+      "generateDataKey.accessDenied.aliasPolicy",
+      "generateDataKey.accessDenied.keyringContext",
+      "decrypt.invalidCiphertext",
+      "decrypt.incorrectKey",
+      "encrypt.invalidSignature",
+      "unrecognizedClient",
+      "generateDataKey.disabled",
+      "generateDataKey.pendingDeletion",
+      "generateDataKey.crossRegion",
+      "unsigned",
+    ]) {
+      expect(fixture(name).status, name).toBe(400);
+    }
+  });
+
+  test("AccessDeniedException reads its capital-M Message, console link and all", () => {
+    for (const name of [
+      "generateDataKey.accessDenied",
+      "generateDataKey.accessDenied.aliasPolicy",
+      "generateDataKey.accessDenied.keyringContext",
+    ]) {
+      const c = classify(name);
+      expect(c, name).toMatchObject({
+        code: "access_denied",
+        retry: false,
+        throttled: false,
+        awsCode: "AccessDeniedException",
+      });
+      expect(c.message).toMatch(
+        /^User: arn:aws:iam::111122223333:user\/\S+ is not authorized to perform: kms:GenerateDataKey on resource: arn:aws:kms:us-east-1:111122223333:key\/\S+ because no identity-based policy allows the kms:GenerateDataKey action\. Go to https:\/\/\S+\/authorization-details\/\w+ for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: \w+$/,
+      );
+    }
+  });
+
+  test("a key disabled, pending deletion or asked of another region is key_unavailable, not retried", () => {
+    expect(classify("generateDataKey.disabled")).toMatchObject({
+      code: "key_unavailable",
+      retry: false,
+      awsCode: "DisabledException",
+    });
+    expect(classify("generateDataKey.disabled").message).toMatch(
+      /^arn:aws:kms:\S+ is disabled\.$/,
+    );
+    expect(classify("generateDataKey.pendingDeletion")).toMatchObject({
+      code: "key_unavailable",
+      retry: false,
+      awsCode: "KMSInvalidStateException",
+    });
+    expect(classify("generateDataKey.pendingDeletion").message).toMatch(
+      /^arn:aws:kms:\S+ is pending deletion\.$/,
+    );
+    // A us-east-1 key ARN sent to us-west-2's endpoint: the message names
+    // the ARN's region.
+    expect(classify("generateDataKey.crossRegion")).toMatchObject({
+      code: "key_unavailable",
+      retry: false,
+      awsCode: "NotFoundException",
+      message: "Invalid arn us-east-1",
+    });
+  });
+
+  test("a wrong context is InvalidCiphertextException with no message: integrity", () => {
+    expect(classify("decrypt.invalidCiphertext")).toEqual({
+      code: "integrity",
+      retry: false,
+      throttled: false,
+      awsCode: "InvalidCiphertextException",
+      message: "",
+    });
+    expect(classify("decrypt.incorrectKey")).toMatchObject({
+      code: "integrity",
+      retry: false,
+      awsCode: "IncorrectKeyException",
+    });
+  });
+
+  test("bad credentials are access_denied", () => {
+    expect(classify("unrecognizedClient")).toMatchObject({
+      code: "access_denied",
+      retry: false,
+      awsCode: "UnrecognizedClientException",
+    });
+    const sig = classify("encrypt.invalidSignature");
+    expect(sig).toMatchObject({
+      code: "access_denied",
+      retry: false,
+      awsCode: "InvalidSignatureException",
+    });
+    // KMS quotes the canonical request and the string to sign it expected.
+    expect(sig.message).toContain("The Canonical String for this request");
+    expect(sig.message).toContain("x-amz-target:TrentService.Encrypt");
+  });
+
+  test("an unsigned request is any other code: kms_unavailable, not retried", () => {
+    // Whether it should be access_denied is an open contract question; this
+    // pins today's behaviour.
+    expect(classify("unsigned")).toEqual({
+      code: "kms_unavailable",
+      retry: false,
+      throttled: false,
+      awsCode: "MissingAuthenticationTokenException",
+      message: "Missing Authentication Token",
+    });
+  });
+});

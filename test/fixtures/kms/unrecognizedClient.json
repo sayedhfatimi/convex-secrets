@@ -3,5 +3,6 @@
   "body": {
     "__type": "UnrecognizedClientException",
     "message": "The security token included in the request is invalid."
-  }
+  },
+  "_source": "live, us-east-1, 2026-12-24, Task 5a (account redacted, blobs replaced by zero bytes; in this repo, key ids, key material ids and authorization ids also replaced by placeholders)"
 }

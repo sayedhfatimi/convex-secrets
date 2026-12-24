@@ -10,7 +10,7 @@ import {
 } from "../../../test/kms.js";
 import { SecretsError } from "../../shared/errors.js";
 import type { ProviderContext } from "../types.js";
-import { kmsCall, kmsCodeOf } from "./api.js";
+import { kmsCall, kmsCodeOf, MAX_ERROR_MESSAGE } from "./api.js";
 
 function context(
   fetch: typeof globalThis.fetch,
@@ -375,5 +375,140 @@ describe("kmsCall", () => {
     expect(e.code).toBe("access_denied");
     expect(e.message).not.toContain(path);
     expect(e.message).not.toContain("stand-in-secret");
+  });
+
+  test("live AccessDenied: HTTP 400, not retried, ranked causes", async () => {
+    const seen: string[][] = [];
+    for (const name of [
+      "generateDataKey.accessDenied",
+      "generateDataKey.accessDenied.aliasPolicy",
+      "generateDataKey.accessDenied.keyringContext",
+    ]) {
+      const { fetch, sent } = recorder([name, "generateDataKey.ok"]);
+      const e = await failure(
+        kmsCall(context(fetch), CREDS, "us-east-1", "GenerateDataKey", {
+          KeyId: KEY,
+          KeySpec: "AES_256",
+        }),
+      );
+      expect(sent, name).toHaveLength(1);
+      expect(e.code).toBe("access_denied");
+      expect(kmsCodeOf(e)).toBe("AccessDeniedException");
+      expect(e.message).toContain("(AccessDeniedException)");
+      expect(e.message).toContain("kms:GenerateDataKey");
+      expect(e.causes?.length).toBeGreaterThanOrEqual(5);
+      seen.push([...(e.causes ?? [])]);
+    }
+    // An alias ARN in the IAM policy and a context condition that doesn't
+    // match got the same reply as a plain missing allow: the component can't
+    // tell them apart, so each gets the same ranked causes.
+    expect(seen[1]).toEqual(seen[0]);
+    expect(seen[2]).toEqual(seen[0]);
+  });
+
+  test("live InvalidSignature: the quoted canonical request is scrubbed and capped", async () => {
+    const live = fixture("encrypt.invalidSignature");
+    const quoted = (live.body as { message: string }).message;
+    // The live run signed without a session token. With one, KMS's quoted
+    // canonical request names it among the signed headers.
+    const withToken = quoted.replace(
+      "x-amz-date:",
+      `x-amz-security-token:${CREDS.sessionToken}\nCredential=${CREDS.accessKeyId}/20261224\nkey ${CREDS.secretAccessKey}\nx-amz-date:`,
+    );
+    expect(withToken).not.toBe(quoted);
+    const long = withToken + "x".repeat(2 * MAX_ERROR_MESSAGE);
+    for (const message of [quoted, withToken, long]) {
+      const { fetch, sent } = recorder([
+        { status: 400, body: { __type: "InvalidSignatureException", message } },
+        "encrypt.ok",
+      ]);
+      const e = await failure(
+        kmsCall(context(fetch), CREDS, "us-east-1", "Encrypt", {
+          KeyId: KEY,
+          Plaintext: "AAAA",
+        }),
+      );
+      expect(sent).toHaveLength(1);
+      expect(e.code).toBe("access_denied");
+      expect(e.causes?.[0]).toContain("secret access key");
+      const prefix =
+        'KMS Encrypt failed for keyring "users" (InvalidSignatureException): ';
+      expect(e.message.startsWith(prefix)).toBe(true);
+      expect(e.message.length - prefix.length).toBeLessThanOrEqual(
+        MAX_ERROR_MESSAGE,
+      );
+      const text = `${e.message} ${JSON.stringify({ ...e })}`;
+      for (const s of [
+        CREDS.accessKeyId,
+        CREDS.secretAccessKey,
+        CREDS.sessionToken,
+      ]) {
+        expect(text).not.toContain(s);
+      }
+    }
+  });
+
+  test("live unsigned reply is kms_unavailable, not retried, with no causes", async () => {
+    const { fetch, sent } = recorder(["unsigned", "decrypt.ok"]);
+    const e = await failure(
+      kmsCall(context(fetch), CREDS, "us-east-1", "Decrypt", decryptBody),
+    );
+    expect(sent).toHaveLength(1);
+    expect(e.code).toBe("kms_unavailable");
+    expect(kmsCodeOf(e)).toBe("MissingAuthenticationTokenException");
+    expect(e.causes).toBeUndefined();
+    expect(e.message).toBe(
+      'KMS Decrypt failed for keyring "users" (MissingAuthenticationTokenException): Missing Authentication Token',
+    );
+  });
+
+  test("live key refusals are key_unavailable, not retried", async () => {
+    for (const [name, text] of [
+      ["generateDataKey.crossRegion", "Invalid arn us-east-1"],
+      ["generateDataKey.disabled", "is disabled."],
+      ["generateDataKey.pendingDeletion", "is pending deletion."],
+    ] as const) {
+      const slept: number[] = [];
+      const { fetch, sent } = recorder([name, "generateDataKey.ok"]);
+      const e = await failure(
+        kmsCall(context(fetch, slept), CREDS, "us-west-2", "GenerateDataKey", {
+          KeyId: KEY,
+          KeySpec: "AES_256",
+        }),
+      );
+      expect(sent, name).toHaveLength(1);
+      expect(slept).toEqual([]);
+      expect(e.code).toBe("key_unavailable");
+      expect(e.message).toContain(text);
+      expect(e.causes).toBeUndefined();
+    }
+  });
+
+  test("live InvalidCiphertext with no message reads cleanly", async () => {
+    const { fetch, sent } = recorder(["decrypt.invalidCiphertext"]);
+    const e = await failure(
+      kmsCall(context(fetch), CREDS, "us-east-1", "Decrypt", decryptBody),
+    );
+    expect(sent).toHaveLength(1);
+    expect(e.code).toBe("integrity");
+    expect(e.message).toBe(
+      'KMS Decrypt failed for keyring "users" (InvalidCiphertextException)',
+    );
+  });
+
+  test("live success replies parse whole, extra fields and all", async () => {
+    for (const [name, op] of [
+      ["generateDataKey.ok", "GenerateDataKey"],
+      ["decrypt.ok", "Decrypt"],
+      ["encrypt.ok", "Encrypt"],
+      ["reEncrypt.ok", "ReEncrypt"],
+      ["describeKey.ok", "DescribeKey"],
+    ] as const) {
+      const { fetch } = recorder([name]);
+      const out = await kmsCall(context(fetch), CREDS, "us-east-1", op, {
+        KeyId: KEY,
+      });
+      expect(out, name).toEqual(fixture(name).body);
+    }
   });
 });

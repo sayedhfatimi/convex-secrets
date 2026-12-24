@@ -2,6 +2,7 @@
   "status": 400,
   "body": {
     "__type": "InvalidSignatureException",
-    "message": "The request signature we calculated does not match the signature you provided. Check your AWS Secret Access Key and signing method. Consult the service documentation for details."
-  }
+    "message": "The request signature we calculated does not match the signature you provided. Check your AWS Secret Access Key and signing method. Consult the service documentation for details.\n\nThe Canonical String for this request should have been\n'POST\n/\n\nhost:kms.us-east-1.amazonaws.com\nx-amz-date:20261224T001015Z\nx-amz-target:TrentService.Encrypt\n\nhost;x-amz-date;x-amz-target\na57388eca46c09305235dc0428bc3c52af7a0d85785f3ce07f9a244cbed785d1'\n\nThe String-to-Sign should have been\n'AWS4-HMAC-SHA256\n20261224T001015Z\n20261224/us-east-1/kms/aws4_request\n20bb6a6878ac9dbe05d64bad91d3915ca0b1a63d852dd7630436b376b346b258'\n"
+  },
+  "_source": "live, us-east-1, 2026-12-24, Task 5a (account redacted, blobs replaced by zero bytes; in this repo, key ids, key material ids and authorization ids also replaced by placeholders)"
 }

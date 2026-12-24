@@ -343,6 +343,119 @@ describe("kmsProvider", () => {
   });
 });
 
+describe("kmsProvider on the replies recorded live (2026-12-24, us-east-1)", () => {
+  test("extra reply fields are tolerated and never stored", async () => {
+    // The live replies carry fields the assumed ones lacked.
+    expect(okBody("generateDataKey.ok").KeyOrigin).toBe("AWS_KMS");
+    expect(okBody("decrypt.ok").KeyOrigin).toBe("AWS_KMS");
+    const re = okBody("reEncrypt.ok");
+    for (const f of [
+      "SourceKeyMaterialId",
+      "DestinationKeyMaterialId",
+      "SourceKeyOrigin",
+      "DestinationKeyOrigin",
+    ]) {
+      expect(typeof re[f], f).toBe("string");
+    }
+
+    const { fetch } = recorder([
+      "generateDataKey.ok",
+      "decrypt.ok",
+      "encrypt.ok",
+      "reEncrypt.ok",
+    ]);
+    const pc = context(fetch);
+    const made = await kmsProvider.generate(pc, b);
+    expect(Object.keys(made).sort()).toEqual(["dek", "kek", "wrappedDek"]);
+    expect(made.kek).toEqual({ kind: "aws-kms", keyArn: KEY });
+    expect(made.dek).toHaveLength(32);
+    const dek = await kmsProvider.unwrap(pc, b, made);
+    expect(dek).toEqual(made.dek);
+    const wrapped = await kmsProvider.wrap(pc, b, dek);
+    expect(wrapped).toEqual({
+      wrappedDek: okBody("encrypt.ok").CiphertextBlob,
+      kek: { kind: "aws-kms", keyArn: KEY2 },
+    });
+    const moved = await kmsProvider.rewrap?.(pc, b, made, KEY2);
+    expect(moved).toEqual({
+      wrappedDek: re.CiphertextBlob,
+      kek: { kind: "aws-kms", keyArn: KEY2 },
+    });
+  });
+
+  test("check reads DescribeKey with a fractional CreationDate", async () => {
+    const meta = (fixture("describeKey.ok").body as { KeyMetadata: object })
+      .KeyMetadata as Record<string, unknown>;
+    expect(meta.CreationDate).toBe(1798069065.058);
+    const { fetch } = recorder([
+      "describeKey.ok",
+      "generateDataKey.ok",
+      "decrypt.ok",
+    ]);
+    const report = await kmsProvider.check?.(context(fetch));
+    expect(report?.ok).toBe(true);
+    expect(report?.steps.find((s) => s.step === "describe key")).toEqual({
+      step: "describe key",
+      ok: true,
+      detail: `${KEY}: Enabled, ENCRYPT_DECRYPT, SYMMETRIC_DEFAULT`,
+    });
+  });
+
+  test("an alias policy and a context mismatch read as the same refusal", async () => {
+    const reports: unknown[] = [];
+    for (const name of [
+      "generateDataKey.accessDenied",
+      "generateDataKey.accessDenied.aliasPolicy",
+      "generateDataKey.accessDenied.keyringContext",
+    ]) {
+      const { fetch } = recorder(["describeKey.ok", name]);
+      const report = await kmsProvider.check?.(context(fetch));
+      expect(report?.ok, name).toBe(false);
+      const step = report?.steps.at(-1);
+      expect(step?.step).toBe("generate data key");
+      expect(step?.detail).toMatch(/^access_denied: KMS GenerateDataKey/);
+      expect(report?.causes?.[0]).toContain("alias ARN");
+      expect(report?.causes?.[1]).toContain("cs:keyring");
+      reports.push({
+        code: step?.detail?.split(":")[0],
+        causes: report?.causes,
+      });
+    }
+    expect(reports[1]).toEqual(reports[0]);
+    expect(reports[2]).toEqual(reports[0]);
+  });
+
+  test("a key disabled, pending deletion or in another region fails check as key_unavailable", async () => {
+    for (const name of [
+      "generateDataKey.disabled",
+      "generateDataKey.pendingDeletion",
+      "generateDataKey.crossRegion",
+    ]) {
+      const { fetch } = recorder(["describeKey.ok", name]);
+      const report = await kmsProvider.check?.(context(fetch));
+      expect(report?.ok, name).toBe(false);
+      expect(report?.steps.at(-1)?.detail).toMatch(/^key_unavailable: /);
+      expect(report?.causes).toBeUndefined();
+      // `missing` counts the groups on the key the probe asked for.
+      const missing = report ? kmsProvider.missing?.(report) : null;
+      expect(missing?.({ kind: "aws-kms", keyArn: KEY })).toBe(true);
+    }
+  });
+
+  test("a wrong context on unwrap is the wrapped DEK's integrity failure", async () => {
+    const { fetch, sent } = recorder(["decrypt.invalidCiphertext"]);
+    const e = await failure(
+      kmsProvider.unwrap(context(fetch), b, {
+        wrappedDek: okBody("generateDataKey.ok").CiphertextBlob,
+        kek: { kind: "aws-kms", keyArn: KEY },
+      }),
+    );
+    expect(sent).toHaveLength(1);
+    expect(e.code).toBe("integrity");
+    expect(e.message).toContain('the data key of group "user:abc"');
+  });
+});
+
 describe("causesFor", () => {
   test("ranks the likely fixes for a denial", () => {
     const c = causesFor("Decrypt", "AccessDeniedException", "");

@@ -1,0 +1,8 @@
+{
+  "status": 400,
+  "body": {
+    "__type": "KMSInvalidStateException",
+    "message": "arn:aws:kms:us-east-1:111122223333:key/0987dcba-09fe-87dc-65ba-ab0987654321 is pending deletion."
+  },
+  "_source": "live, us-east-1, 2026-12-24, Task 5a (account redacted, blobs replaced by zero bytes; in this repo, key ids, key material ids and authorization ids also replaced by placeholders)"
+}

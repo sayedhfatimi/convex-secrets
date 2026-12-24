@@ -3,5 +3,6 @@
   "body": {
     "__type": "ExpiredTokenException",
     "message": "The security token included in the request is expired"
-  }
+  },
+  "_source": "assumed (not provoked live)"
 }

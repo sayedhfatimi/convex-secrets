@@ -1,10 +1,13 @@
 /// <reference types="vite/client" />
 // Test helpers for the KMS provider: recorded replies (`test/fixtures/kms`,
-// shaped as the audit's KMS section records until Task 5a replaces them with
-// live captures) and a `fetch` that records what it was sent.
+// live captures where KMS was provoked, assumed shapes elsewhere: see
+// `test/fixtures/README.md`) and a `fetch` that records what it was sent.
 
-/** A recorded KMS reply: the HTTP status and the JSON body (or raw text). */
-export type Fixture = { status: number; body: unknown };
+/**
+ * A recorded KMS reply: the HTTP status and the JSON body (or raw text), and
+ * in a fixture file where it came from (`_source`, never sent).
+ */
+export type Fixture = { status: number; body: unknown; _source?: string };
 
 const fixtures = import.meta.glob<Fixture>("./fixtures/kms/*.json", {
   eager: true,
