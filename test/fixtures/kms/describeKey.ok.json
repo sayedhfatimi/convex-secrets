@@ -1,0 +1,23 @@
+{
+  "status": 200,
+  "body": {
+    "KeyMetadata": {
+      "AWSAccountId": "111122223333",
+      "Arn": "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "CreationDate": 1766448000,
+      "CustomerMasterKeySpec": "SYMMETRIC_DEFAULT",
+      "Description": "",
+      "Enabled": true,
+      "EncryptionAlgorithms": [
+        "SYMMETRIC_DEFAULT"
+      ],
+      "KeyId": "1234abcd-12ab-34cd-56ef-1234567890ab",
+      "KeyManager": "CUSTOMER",
+      "KeySpec": "SYMMETRIC_DEFAULT",
+      "KeyState": "Enabled",
+      "KeyUsage": "ENCRYPT_DECRYPT",
+      "MultiRegion": false,
+      "Origin": "AWS_KMS"
+    }
+  }
+}

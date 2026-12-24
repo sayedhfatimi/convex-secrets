@@ -1,0 +1,7 @@
+{
+  "status": 500,
+  "body": {
+    "__type": "KMSInternalException",
+    "message": "The request was rejected because an internal exception occurred."
+  }
+}

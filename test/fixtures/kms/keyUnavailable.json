@@ -1,0 +1,7 @@
+{
+  "status": 500,
+  "body": {
+    "__type": "KeyUnavailableException",
+    "message": "The request was rejected because the specified KMS key was not available."
+  }
+}

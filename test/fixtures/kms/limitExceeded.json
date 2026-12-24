@@ -1,0 +1,7 @@
+{
+  "status": 400,
+  "body": {
+    "__type": "LimitExceededException",
+    "message": "The request was rejected because a quota was exceeded."
+  }
+}

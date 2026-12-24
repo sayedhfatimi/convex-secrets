@@ -1,0 +1,6 @@
+{
+  "status": 400,
+  "body": {
+    "__type": "com.amazonaws.kms#InvalidCiphertextException:http://internal.amazon.com/coral/com.amazonaws.kms/"
+  }
+}

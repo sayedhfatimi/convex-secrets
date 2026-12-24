@@ -1,0 +1,7 @@
+{
+  "status": 400,
+  "body": {
+    "__type": "IncorrectKeyException",
+    "message": "The key ID in the request does not identify a CMK that can perform this operation."
+  }
+}
