@@ -2,7 +2,7 @@
 
 This page says what is checked on every change, what has run against real AWS KMS, and what is still not proven live. Green tests are not evidence that a service behaves as its documentation says, so a capability is called proven only once it has run against the real thing.
 
-**The live test against real AWS KMS ran on 2026-12-24, and every step passed** ([The live test against AWS KMS](#the-live-test-against-aws-kms)): a round trip through the deployed component, two IAM refusals each against its control, KEK rotation by `ReEncrypt`, two moves, a released key opened outside Convex, and CloudTrail read back. What it didn't cover is listed in [Not proven live](#not-proven-live). The env keyring needs no outside service.
+**The live test against real AWS KMS ran on 2026-12-24, and every step passed** ([The live test against AWS KMS](#the-live-test-against-aws-kms)): a round trip through the deployed component, two IAM refusals each against its control, KEK rotation by `ReEncrypt`, two moves, a released key opened outside Convex, and CloudTrail read back. The AWS KMS keyring is therefore **supported, live-tested against AWS KMS on 2026-12-24**; what the test didn't cover, such as moves across AWS accounts, KEK rotation across regions or accounts, throttling, Multi-Region keys and per-tenant keys, is listed in [Not proven live](#not-proven-live). The env keyring needs no outside service.
 
 ## What is checked today
 

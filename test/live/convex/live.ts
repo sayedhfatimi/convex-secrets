@@ -270,7 +270,7 @@ export const step2 = internalAction({
 
 /**
  * `check()` and a round trip on `lt-a`, run while the orchestrator has the
- * IAM policy version naming the alias ARN in place (`expect: "refused"`,
+ * IAM user's inline policy swapped to name the alias ARN (`expect: "refused"`,
  * the default): both must be refused, and `check()` must list the alias
  * cause. Run again after restoring the policy with `expect: "ok"`.
  */

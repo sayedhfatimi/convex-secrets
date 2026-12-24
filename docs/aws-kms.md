@@ -2,7 +2,7 @@
 
 A KMS keyring wraps each group's data key (DEK) with an AWS KMS key, which never leaves AWS. This page covers the key, the key policy, a least-privilege IAM policy for each operation, the encryption context the component sends, the credentials callback, per-tenant keys, and how KMS's refusals and outages surface.
 
-**Status: the AWS KMS keyring is experimental until its live test has passed.** Its code runs against an in-memory fake KMS in every test, and its requests and replies are checked against KMS's documented API, but no call has yet reached real AWS KMS from a deployed component. [Verified live, and what is not yet](verified-live.md) lists what the live test will prove.
+**Status: the AWS KMS keyring is supported, live-tested against AWS KMS on 2026-12-24.** Its live test ran from a deployed component against real KMS in `us-east-1`: a round trip, IAM refusals by a context value and by an alias ARN, KEK rotation by `ReEncrypt`, moves, a release and CloudTrail. Not proven live: moves across AWS accounts, KEK rotation across regions or accounts, throttling, Multi-Region keys and per-tenant keys, which are unit-tested against the fake KMS. [Verified live, and what is not yet](verified-live.md) lists what was proven and the rest of what wasn't.
 
 ## How the component calls KMS
 

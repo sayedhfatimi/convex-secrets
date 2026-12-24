@@ -4,7 +4,7 @@
 
 ### 0.1.0
 
-The first release: a Convex component that stores secrets AES-256-GCM encrypted under one data key per group, each data key wrapped by an env key-encryption key or by AWS KMS. The AWS KMS keyring is experimental until its live test has passed ([Verified live, and what is not yet](docs/verified-live.md)).
+The first release: a Convex component that stores secrets AES-256-GCM encrypted under one data key per group, each data key wrapped by an env key-encryption key or by AWS KMS. The AWS KMS keyring is supported, live-tested against AWS KMS on 2026-12-24; moves across AWS accounts, KEK rotation across regions or accounts, throttling, Multi-Region keys and per-tenant keys are not proven live ([Verified live, and what is not yet](docs/verified-live.md)).
 
 - **Keyrings.** `new Secrets(components.secrets, { keyrings })` declares env keyrings, whose keys are versioned entries in the component's `SECRETS_KEKS` variable (passed by the app as `app.env.SECRETS_KEKS`, optional), and AWS KMS keyrings, with a key ARN, a credentials callback (`awsEnvCredentials` builds the common case) and optional fixed encryption-context entries ([Keyrings](docs/keyrings.md)).
 - **Groups and secrets.** `createGroup`, `put`, `get`, `getOrThrow`, `list`, `delete` and `deleteGroup`; values up to 32 KiB, 100 secrets a group, plain-text hints (`last4`, `first8` or your own). Every value is bound to its tenant, group and name, and every wrapped data key to its tenant, group, keyring and key version ([Groups and secrets](docs/groups-and-secrets.md)).

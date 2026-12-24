@@ -48,10 +48,10 @@ export const kmsEndpoint = (): "aws" | "override" =>
  * refusal: `contextCauseListed` and `aliasCauseListed` show the causes are
  * offered, not which one applied. The evidence is the controlled change:
  * step 2 against `lt-a` (only `instance` differs), step 3 refused against
- * `expect: "ok"` (only the policy version differs).
+ * `expect: "ok"` (only the IAM policy differs).
  */
 export const CAUSES_NOTE =
-  "AWS's denial text is the same for an alias ARN and an unmatched context condition, so every refusal lists both causes; the flags show they are offered, not which applied. The evidence is the controlled difference: step 2's lt-b2 vs lt-a (only instance differs), step 3 refused vs expect ok (only the policy version differs).";
+  "AWS's denial text is the same for an alias ARN and an unmatched context condition, so every refusal lists both causes; the flags show they are offered, not which applied. The evidence is the controlled difference: step 2's lt-b2 vs lt-a (only instance differs), step 3 refused vs expect ok (only the IAM policy differs).";
 
 /** "A" or "B" for the test keys' ARNs, so results name keys without ARNs. */
 export function label(arn: string): string {

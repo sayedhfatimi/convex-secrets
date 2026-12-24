@@ -23,7 +23,7 @@ A [Convex](https://convex.dev) component that stores your app's secrets encrypte
 - **A readiness check** that runs a round trip through each keyring and, when AWS refuses, lists the likely fixes in order rather than guessing one.
 - **Tenants, events and typed errors**: an optional tenant on every call, a record of every change and release, and errors that name where, never a value.
 
-Status: the env keyring is complete and tested. The AWS KMS keyring is experimental until its live test has passed: it runs against an in-memory fake KMS in every test, but has not yet called real AWS KMS from a deployed component ([Verified live, and what is not yet](docs/verified-live.md)).
+Status: the env keyring is complete and tested. The AWS KMS keyring is supported, live-tested against AWS KMS on 2026-12-24 from a deployed component. Not proven live: moves across AWS accounts, KEK rotation across regions or accounts, throttling, Multi-Region keys and per-tenant keys, which are unit-tested against a fake KMS ([Verified live, and what is not yet](docs/verified-live.md)).
 
 The component runs in Convex's default runtime: KMS calls are `fetch` signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch), with no AWS SDK and no Node actions, on Convex Cloud or self-hosted.
 
