@@ -9,10 +9,11 @@ import {
   assertTenant,
   fixedContextProblem,
   isKeyringName,
+  keyringTarget,
   parseKeyArn,
   validateOptions,
 } from "./names.js";
-import type { Credentials, CredentialsArgs } from "./types.js";
+import type { Credentials, CredentialsArgs, KeyringConfig } from "./types.js";
 
 const ARN =
   "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
@@ -380,5 +381,42 @@ describe("validateOptions", () => {
         ),
       ).toBe("ok");
     }
+  });
+});
+
+describe("keyringTarget", () => {
+  const kmsAt = (
+    keyId: string,
+    over: Partial<Extract<KeyringConfig, { kek: "aws-kms" }>> = {},
+  ): KeyringConfig => ({
+    kek: "aws-kms",
+    keyId,
+    credentials: { kind: "query", handle: "h1" },
+    ...over,
+  });
+  const of = (decl: KeyringConfig) =>
+    keyringTarget({ keyrings: { k: decl } }, "k");
+
+  test("a KMS keyring is its key; handles, context and releasable aren't part of it", () => {
+    expect(of(kmsAt(ARN))).toBe(of(kmsAt(ARN, { releasable: true })));
+    expect(of(kmsAt(ARN))).toBe(
+      of(
+        kmsAt(ARN, {
+          credentials: { kind: "action", handle: "h2" },
+          context: { app: "demo" },
+        }),
+      ),
+    );
+    expect(of(kmsAt(ARN))).not.toBe(of(kmsAt(MRK)));
+  });
+
+  test("env declarations never differ; a kind change does", () => {
+    expect(of({ kek: "env" })).toBe(of({ kek: "env", releasable: true }));
+    expect(of({ kek: "env" })).not.toBe(of(kmsAt(ARN)));
+  });
+
+  test("an undeclared keyring is null", () => {
+    expect(keyringTarget({ keyrings: {} }, "k")).toBe(null);
+    expect(keyringTarget({ keyrings: {} }, "toString")).toBe(null);
   });
 });

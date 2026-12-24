@@ -3,6 +3,7 @@ import { sealValue } from "../crypto/envelope.js";
 import { providerFor } from "../providers/registry.js";
 import { fromConvexError } from "../shared/convexErrors.js";
 import { SecretsError } from "../shared/errors.js";
+import { keyringTarget } from "../shared/names.js";
 import {
   type JobStatus,
   MAX_SECRETS_PER_GROUP,
@@ -24,6 +25,7 @@ import {
   internalAction,
   internalMutation,
   internalQuery,
+  type MutationCtx,
   mutation,
   query,
 } from "./_generated/server.js";
@@ -52,7 +54,9 @@ import { openSecret, refOf, withDek } from "./secrets.js";
  * pages of at most `ROTATION_PAGE` groups, each re-wrapped with its DEK
  * unchanged, one page at a time, resumable. DEK rotation (`rotateGroup`)
  * and moves (`moveGroup`) change one group in one action, and a failed one
- * is simply called again. Every write checks the group is as it was read.
+ * is simply called again. Every write checks the group is as it was read,
+ * and theirs that no KEK rotation started during the call or replaced the
+ * key its config names (`assertKeyCurrent`).
  */
 
 /** How many times a step re-reads a group that changed under it. */
@@ -98,8 +102,13 @@ export const rotateKek = mutation({
       let jobId: Id<"jobs">;
       if (open !== null) {
         jobId = open._id;
-        await ctx.db.patch(jobId, { configHash: a.hash, error: undefined });
+        await ctx.db.patch(jobId, {
+          configHash: a.hash,
+          configAt: Date.now(),
+          error: undefined,
+        });
       } else {
+        const now = Date.now();
         jobId = await ctx.db.insert("jobs", {
           kind: "rotateKek",
           keyring: a.keyring,
@@ -108,7 +117,8 @@ export const rotateKek = mutation({
           unavailable: [],
           unavailableCount: 0,
           finished: false,
-          startedAt: Date.now(),
+          startedAt: now,
+          configAt: now,
         });
       }
       await ctx.scheduler.runAfter(0, internal.rotation.page, { jobId });
@@ -433,6 +443,81 @@ export const job = query({
 });
 
 // ---------------------------------------------------------------------------
+// A call's key against a KEK rotation
+// ---------------------------------------------------------------------------
+
+/** What a `rotateGroup` or `moveGroup` write gets of its call: its config and when it began. */
+const vCallAt = { ...configArgs, calledAt: v.number() };
+
+/** When a job took its current config: its start, or its last resume. */
+const configTime = (job: Doc<"jobs">) => job.configAt ?? job.startedAt;
+
+/**
+ * `invalid_argument` (nothing written) when the call writing `where`'s DEK
+ * under `keyring` may undo a KEK rotation. Read against the keyring's
+ * latest job (its unfinished one or its newest finished one, whichever
+ * took its config later), it refuses when either holds:
+ *
+ * - **The job started, or resumed, after the call began**, under any
+ *   config, of any kind: it may have re-wrapped the group, or passed it,
+ *   while the call held a DEK wrapped under the key it was replacing (a
+ *   running action isn't sure to see a changed `SECRETS_KEKS`, and a
+ *   tenant's own KMS key isn't in the config to compare).
+ * - **The call's config is older than the job's and names another key**:
+ *   the job runs under another config, which declares the keyring with
+ *   another key (`keyringTarget`: kind and KMS `keyId`; env declarations
+ *   never differ), and took it after the call's config was first seen.
+ *   That is a stale deploy wrapping under a key the job moved groups off.
+ *
+ * A call under a config newer than the latest job goes ahead: its key is
+ * the current one. Records the call's config. `rotateGroup` and
+ * `moveGroup` don't retry it (reading the group again can't help): their
+ * caller calls again.
+ */
+async function assertKeyCurrent(
+  ctx: MutationCtx,
+  call: { config: SecretsConfig; hash: string; calledAt: number },
+  keyring: string,
+  where: { tenant?: string; group: string },
+): Promise<void> {
+  const seen = await recordConfig(ctx, call.config, call.hash);
+  const open = await ctx.db
+    .query("jobs")
+    .withIndex("by_keyring_finished", (q) =>
+      q.eq("keyring", keyring).eq("finished", false),
+    )
+    .first();
+  const done = await ctx.db
+    .query("jobs")
+    .withIndex("by_keyring_finished", (q) =>
+      q.eq("keyring", keyring).eq("finished", true),
+    )
+    .order("desc")
+    .first();
+  const latest =
+    open === null || (done !== null && configTime(done) > configTime(open))
+      ? done
+      : open;
+  if (latest === null) return;
+  const fields = groupFields({ ...where, keyring });
+  if (configTime(latest) > call.calledAt) {
+    throw new SecretsError(
+      "invalid_argument",
+      `${describeGroup(where)} was not written: the key of keyring "${keyring}" was rotated during this call; call again`,
+      fields,
+    );
+  }
+  if (latest.configHash === call.hash || configTime(latest) <= seen) return;
+  const theirs = keyringTarget(await configForRow(ctx, latest), keyring);
+  if (theirs === keyringTarget(call.config, keyring)) return;
+  throw new SecretsError(
+    "invalid_argument",
+    `${describeGroup(where)} was not written: this call's config declares keyring "${keyring}" with a key a later rotation replaced; call again with the current config`,
+    fields,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // DEK rotation
 // ---------------------------------------------------------------------------
 
@@ -469,13 +554,18 @@ export const loadWithSecrets = internalQuery({
  * and wrapped DEK are the ones read. A put or delete meanwhile, or a KEK
  * rotation's re-wrap (so the new DEK is made again under the new key),
  * makes it read the group again, at most `MAX_ATTEMPTS` times, then
- * `invalid_argument`.
+ * `invalid_argument`. A KEK rotation of the keyring started during the
+ * call, or one under a newer config naming another key, refuses it, not
+ * retried (`assertKeyCurrent`): the caller calls again. The re-read on a
+ * changed wrapped DEK is then for a move's re-wrap, or a rotation's that
+ * started before the call.
  */
 export const rotateGroup = action({
   args: { ...configArgs, ...groupArgs },
   returns: v.object({ dekVersion: v.number() }),
   handler: (ctx, a) =>
     boundary(async (): Promise<{ dekVersion: number }> => {
+      const calledAt = Date.now();
       assertGroupRef(a);
       const where = a.tenant === undefined ? {} : { tenant: a.tenant };
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -527,6 +617,9 @@ export const rotateGroup = action({
         const dekVersion: number | null = await ctx.runMutation(
           internal.rotation.swap,
           {
+            config: a.config,
+            hash: a.hash,
+            calledAt,
             groupId: row._id,
             revision: row.revision,
             wrappedFrom: row.wrappedDek,
@@ -548,12 +641,15 @@ export const rotateGroup = action({
  * `dekVersion` and `revision`, if the group is still at `revision`, still
  * holds the wrapped DEK `wrappedFrom` that was read, and has exactly these
  * secrets; the new `dekVersion`, else null and nothing written. A KEK
- * rotation re-wraps without bumping `revision`: `wrappedFrom` is what
- * keeps a DEK made under the old key from overwriting its re-wrap. At most
- * `MAX_SECRETS_PER_GROUP` + 2 rows.
+ * rotation re-wraps without bumping `revision`: `wrappedFrom` keeps a DEK
+ * made under the old key from overwriting a re-wrap by a job that started
+ * before the call; a job of the keyring started during the call, or under
+ * a newer config naming another key, refuses the swap (`assertKeyCurrent`).
+ * At most `MAX_SECRETS_PER_GROUP` + 2 rows.
  */
 export const swap = internalMutation({
   args: {
+    ...vCallAt,
     groupId: v.id("groups"),
     revision: v.number(),
     wrappedFrom: v.string(),
@@ -562,43 +658,42 @@ export const swap = internalMutation({
     secrets: v.array(v.object({ id: v.id("secrets"), ciphertext: v.string() })),
   },
   returns: v.union(v.number(), v.null()),
-  handler: async (ctx, a) => {
-    const row = await ctx.db.get(a.groupId);
-    if (
-      row === null ||
-      row.revision !== a.revision ||
-      row.wrappedDek !== a.wrappedFrom
-    ) {
-      return null;
-    }
-    // Exactly the group's secrets now (a put or delete also bumps
-    // `revision`; this holds even if a count drifted).
-    const current = await ctx.db
-      .query("secrets")
-      .withIndex("by_group_name", (q) => q.eq("groupId", row._id))
-      .take(MAX_SECRETS_PER_GROUP + 1);
-    const given = new Set(a.secrets.map((s) => s.id));
-    if (
-      current.length !== given.size ||
-      given.size !== a.secrets.length ||
-      current.some((s) => !given.has(s._id))
-    ) {
-      return null;
-    }
-    for (const s of a.secrets) {
-      await ctx.db.patch(s.id, { ciphertext: s.ciphertext });
-    }
-    const dekVersion = row.dekVersion + 1;
-    await ctx.db.patch(row._id, {
-      wrappedDek: a.wrappedDek,
-      kek: a.kek,
-      dekVersion,
-      revision: row.revision + 1,
-      updatedAt: Date.now(),
-    });
-    await recordEvent(ctx, { kind: "dek_rotated", ...groupFieldsOf(row) });
-    return dekVersion;
-  },
+  handler: (ctx, a) =>
+    boundary(async () => {
+      const row = await ctx.db.get(a.groupId);
+      if (row === null) return null;
+      await assertKeyCurrent(ctx, a, row.keyring, row);
+      if (row.revision !== a.revision || row.wrappedDek !== a.wrappedFrom) {
+        return null;
+      }
+      // Exactly the group's secrets now (a put or delete also bumps
+      // `revision`; this holds even if a count drifted).
+      const current = await ctx.db
+        .query("secrets")
+        .withIndex("by_group_name", (q) => q.eq("groupId", row._id))
+        .take(MAX_SECRETS_PER_GROUP + 1);
+      const given = new Set(a.secrets.map((s) => s.id));
+      if (
+        current.length !== given.size ||
+        given.size !== a.secrets.length ||
+        current.some((s) => !given.has(s._id))
+      ) {
+        return null;
+      }
+      for (const s of a.secrets) {
+        await ctx.db.patch(s.id, { ciphertext: s.ciphertext });
+      }
+      const dekVersion = row.dekVersion + 1;
+      await ctx.db.patch(row._id, {
+        wrappedDek: a.wrappedDek,
+        kek: a.kek,
+        dekVersion,
+        revision: row.revision + 1,
+        updatedAt: Date.now(),
+      });
+      await recordEvent(ctx, { kind: "dek_rotated", ...groupFieldsOf(row) });
+      return dekVersion;
+    }),
 });
 
 // ---------------------------------------------------------------------------
@@ -611,12 +706,15 @@ export const swap = internalMutation({
  * `to`'s new wraps use for the group's tenant (with `to`'s credentials). The
  * DEK and values are unchanged, so a released key still opens. Both
  * keyrings must be declared; moving to the keyring it is under is refused.
+ * A KEK rotation of `to` started during the call, or one under a newer
+ * config naming another key, refuses it, not retried (`assertKeyCurrent`).
  */
 export const moveGroup = action({
   args: { ...configArgs, ...groupArgs, to: v.string() },
   returns: v.null(),
   handler: (ctx, a) =>
     boundary(async () => {
+      const calledAt = Date.now();
       assertGroupRef(a);
       const target = declaredKeyring(a.config, a.to, a);
       const where = a.tenant === undefined ? {} : { tenant: a.tenant };
@@ -649,6 +747,9 @@ export const moveGroup = action({
             ),
         );
         const written = await ctx.runMutation(internal.rotation.moved, {
+          config: a.config,
+          hash: a.hash,
+          calledAt,
           groupId: row._id,
           keyring: row.keyring,
           from: row.wrappedDek,
@@ -667,11 +768,14 @@ export const moveGroup = action({
 
 /**
  * Stores a moved group's keyring and wrapped DEK if it is still under
- * `keyring` with the DEK wrapping that was unwrapped; bumps `revision`, so
- * a DEK rotation racing the move reads the group again. `group_moved`.
+ * `keyring` with the DEK wrapping that was unwrapped, and no KEK rotation
+ * of `to` makes it unsafe (`assertKeyCurrent`);
+ * bumps `revision`, so a DEK rotation racing the move reads the group
+ * again. `group_moved`.
  */
 export const moved = internalMutation({
   args: {
+    ...vCallAt,
     groupId: v.id("groups"),
     keyring: v.string(),
     from: v.string(),
@@ -680,26 +784,25 @@ export const moved = internalMutation({
     kek: vKekRef,
   },
   returns: v.boolean(),
-  handler: async (ctx, a) => {
-    const row = await ctx.db.get(a.groupId);
-    if (
-      row === null ||
-      row.keyring !== a.keyring ||
-      row.wrappedDek !== a.from
-    ) {
-      return false;
-    }
-    await ctx.db.patch(row._id, {
-      keyring: a.to,
-      wrappedDek: a.wrappedDek,
-      kek: a.kek,
-      revision: row.revision + 1,
-      updatedAt: Date.now(),
-    });
-    await recordEvent(ctx, {
-      kind: "group_moved",
-      ...groupFieldsOf({ ...row, keyring: a.to }),
-    });
-    return true;
-  },
+  handler: (ctx, a) =>
+    boundary(async () => {
+      const row = await ctx.db.get(a.groupId);
+      if (row === null) return false;
+      await assertKeyCurrent(ctx, a, a.to, row);
+      if (row.keyring !== a.keyring || row.wrappedDek !== a.from) {
+        return false;
+      }
+      await ctx.db.patch(row._id, {
+        keyring: a.to,
+        wrappedDek: a.wrappedDek,
+        kek: a.kek,
+        revision: row.revision + 1,
+        updatedAt: Date.now(),
+      });
+      await recordEvent(ctx, {
+        kind: "group_moved",
+        ...groupFieldsOf({ ...row, keyring: a.to }),
+      });
+      return true;
+    }),
 });
