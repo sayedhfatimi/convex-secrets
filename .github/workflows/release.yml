@@ -79,7 +79,8 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       # Trusted publishing needs npm >= 11.5.1; `npm stage publish` needs npm 12.
-      - run: npm install --global --ignore-scripts npm@12
+      # Pinned exactly: this job holds the OIDC token that publishes.
+      - run: npm install --global --ignore-scripts npm@12.2.3
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package
