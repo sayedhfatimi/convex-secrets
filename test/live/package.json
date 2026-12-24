@@ -1,0 +1,8 @@
+{
+  "name": "convex-secrets-livetest",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "convex": "1.51.1"
+  }
+}
