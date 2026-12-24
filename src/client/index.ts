@@ -314,12 +314,23 @@ export class Secrets {
     );
   }
 
-  /** A readiness round trip for each keyring (or one); stores nothing. */
-  check(
-    _ctx: RunActionCtx,
-    _args: { keyring?: KeyringName },
+  /**
+   * A readiness round trip for each keyring (or the one named): for an env
+   * keyring the versions present and the groups needing a missing one; for
+   * a KMS keyring the credentials, the key, the round trip and its latency,
+   * with ranked likely causes when AWS refuses. Stores nothing but one
+   * `check` event a keyring.
+   */
+  async check(
+    ctx: RunActionCtx,
+    args: { keyring?: KeyringName } = {},
   ): Promise<CheckReport> {
-    return notImplemented();
+    return await call(async () =>
+      ctx.runAction(this.component.check.check, {
+        ...(await buildConfig(this.options)),
+        ...(args.keyring === undefined ? {} : { keyring: args.keyring }),
+      }),
+    );
   }
 
   /** Events, newest first. */

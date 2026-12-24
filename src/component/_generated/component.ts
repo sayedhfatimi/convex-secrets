@@ -23,6 +23,41 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
+    check: {
+      check: FunctionReference<
+        "action",
+        "internal",
+        {
+          config: {
+            keyrings: Record<
+              string,
+              | { kek: "env"; releasable?: boolean }
+              | {
+                  context?: Record<string, string>;
+                  credentials: { handle: string; kind: "query" | "action" };
+                  kek: "aws-kms";
+                  keyId: string;
+                  releasable?: boolean;
+                }
+            >;
+            testEndpoints?: Record<string, string>;
+          };
+          hash: string;
+          keyring?: string;
+        },
+        Array<{
+          causes?: Array<string>;
+          groupsNeedingMissingVersions?: number;
+          keyring: string;
+          kind: "env" | "aws-kms";
+          latencyMs?: number;
+          ok: boolean;
+          steps: Array<{ detail?: string; ok: boolean; step: string }>;
+          versions?: Array<number>;
+        }>,
+        Name
+      >;
+    };
     groups: {
       create: FunctionReference<
         "action",

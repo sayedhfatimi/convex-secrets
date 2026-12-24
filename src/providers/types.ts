@@ -81,6 +81,20 @@ export interface KekProvider {
     b: KekBinding,
     w: WrappedDek,
   ): Promise<WrappedDek | null>;
-  /** The keyring's readiness round trip; stores nothing. */
+  /**
+   * The keyring's readiness round trip for the probe group `CHECK_GROUP`
+   * (generate, unwrap, seal and open), with its steps; stores nothing. A
+   * step's detail never carries a credential, key bytes or the probe.
+   */
   check(pc: ProviderContext): Promise<CheckReport[number]>;
+  /**
+   * Whether a group whose DEK `kek` wrapped needs a key that `report` (this
+   * keyring's own `check`) found missing. When a provider has it, the
+   * component counts such groups into `groupsNeedingMissingVersions`; it
+   * never reads a `KekRef`'s fields itself.
+   */
+  missing?(report: CheckReport[number], kek: KekRef): boolean;
 }
+
+/** The group a readiness check's probe is bound to (nothing is stored under it). */
+export const CHECK_GROUP = "cs:check";
