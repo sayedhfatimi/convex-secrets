@@ -233,6 +233,49 @@ describe("kmsCall", () => {
     expect(e.code).toBe("kms_unavailable");
   });
 
+  test("a coded 5xx is retried, then kms_unavailable", async () => {
+    const slept: number[] = [];
+    const coded = (type: string, status: number) => ({
+      status,
+      body: { __type: type, message: "try again" },
+    });
+    const { fetch, sent } = recorder([
+      coded("InternalServerException", 500),
+      coded("ServiceUnavailableException", 503),
+      coded("SomethingNewException", 502),
+    ]);
+    const e = await failure(
+      kmsCall(
+        context(fetch, slept),
+        CREDS,
+        "us-east-1",
+        "Decrypt",
+        decryptBody,
+        { random: () => 1 },
+      ),
+    );
+    expect(sent).toHaveLength(3);
+    expect(slept).toEqual([100, 200]);
+    expect(e.code).toBe("kms_unavailable");
+    expect(e.message).toContain("after 3 attempts");
+    expect(kmsCodeOf(e)).toBe("SomethingNewException");
+  });
+
+  test("a bare 429 is retried on the throttling base", async () => {
+    const slept: number[] = [];
+    const { fetch, sent } = recorder([{ status: 429, body: "" }, "decrypt.ok"]);
+    await kmsCall(
+      context(fetch, slept),
+      CREDS,
+      "us-east-1",
+      "Decrypt",
+      decryptBody,
+      { random: () => 1 },
+    );
+    expect(sent).toHaveLength(2);
+    expect(slept).toEqual([1000]);
+  });
+
   test("a network failure is retried, then kms_unavailable", async () => {
     const { fetch, sent } = recorder([
       new TypeError("fetch failed"),

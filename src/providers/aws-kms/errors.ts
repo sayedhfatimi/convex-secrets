@@ -6,7 +6,7 @@ import type { ErrorCode } from "../../shared/errors.js";
 /** What a KMS error reply means for the caller. */
 export type KmsClass = {
   code: ErrorCode;
-  /** Worth another attempt (throttling, a timeout, an internal error, a 5xx). */
+  /** Worth another attempt (throttling, a timeout, an internal error, any 5xx, a bare 429). */
   retry: boolean;
   /** A throttling reply: retried on the longer base. */
   throttled: boolean;
@@ -57,7 +57,7 @@ export function parseKmsError(
   return { code, message };
 }
 
-/** Retried, and what each becomes once the attempts run out. */
+/** Retried at any status, and what each becomes once the attempts run out. */
 const RETRIED: Record<string, ErrorCode> = {
   ThrottlingException: "kms_unavailable",
   DependencyTimeoutException: "kms_unavailable",
@@ -68,7 +68,7 @@ const RETRIED: Record<string, ErrorCode> = {
   RequestTimeoutException: "kms_unavailable",
 };
 
-/** Never retried. */
+/** Never retried, unless on a 5xx (which shouldn't happen). */
 const FINAL: Record<string, ErrorCode> = {
   AccessDeniedException: "access_denied",
   UnrecognizedClientException: "access_denied",
@@ -89,8 +89,12 @@ const FINAL: Record<string, ErrorCode> = {
 
 /**
  * A KMS error reply classified by its `__type` code (`ThrottlingException`
- * is an HTTP 400, so the status alone never decides). A code with no entry
- * is final, as `kms_unavailable`; only a bare 5xx (no AWS code) is retried.
+ * is an HTTP 400, so the status alone never decides). A listed retried code
+ * is retried at any status. Every 5xx is retried whatever its code (a coded
+ * 5xx is as transient as a bare one), as `kms_unavailable` once the attempts
+ * run out; so is a bare 429 (no AWS code), on the throttling base. Below
+ * 500, a listed final code is final, and so is a code with no entry, as
+ * `kms_unavailable`.
  */
 export function classifyKms(
   status: number,
@@ -99,21 +103,25 @@ export function classifyKms(
 ): KmsClass {
   const { code: awsCode, message } = parseKmsError(body, headerType);
   const base = { awsCode, message };
-  const throttled = awsCode === "ThrottlingException";
   const retried = Object.hasOwn(RETRIED, awsCode)
     ? RETRIED[awsCode]
     : undefined;
   if (retried !== undefined) {
+    const throttled = awsCode === "ThrottlingException";
     return { ...base, code: retried, retry: true, throttled };
+  }
+  if (status >= 500) {
+    return { ...base, code: "kms_unavailable", retry: true, throttled: false };
   }
   const final = Object.hasOwn(FINAL, awsCode) ? FINAL[awsCode] : undefined;
   if (final !== undefined) {
     return { ...base, code: final, retry: false, throttled: false };
   }
+  const bare429 = status === 429 && awsCode === "";
   return {
     ...base,
     code: "kms_unavailable",
-    retry: status >= 500 && awsCode === "",
-    throttled: false,
+    retry: bare429,
+    throttled: bare429,
   };
 }
