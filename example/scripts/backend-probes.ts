@@ -8,7 +8,9 @@
  * the runtime's refusal of `crypto.subtle.generateKey` in a mutation, KMS
  * calls from real actions, the component env bound to the app's
  * `SECRETS_KEKS` and re-read on every call (changed with `convex env set`,
- * no redeploy), a released key opened in this process with only
+ * no redeploy), what an action still running during such a change sees (its
+ * next component call the new value, its own `process.env`, already read,
+ * the old one), a released key opened in this process with only
  * `@sayedhfatimi/convex-secrets/envelope`, and a deployment with
  * `SECRETS_KEKS` unset. Exits 1 if any check fails. CI's `backend` job runs
  * it on every PR; locally, on a fresh backend (it changes the deployment's
@@ -112,8 +114,8 @@ process.on("exit", () => {
 });
 
 /**
- * Runs `command` (stdin closed) in a process group of its own; its stdout,
- * or throws with its stderr (redacted). After `timeoutMs` it kills the whole
+ * Runs `command` (stdin closed, or fed `input`) in a process group of its
+ * own; its stdout, or throws with its stderr (redacted). After `timeoutMs` it kills the whole
  * group and settles at once: `close` never comes while a grandchild (the
  * `convex` that `bunx` starts, say) still holds the pipes.
  */
@@ -122,13 +124,17 @@ function runCommand(
   argv: string[],
   label: string,
   timeoutMs: number,
+  input?: string,
 ): Promise<string> {
   return new Promise((done, fail) => {
     const child = spawn(command, argv, {
       cwd: root,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       detached: true,
     });
+    // A command that exits without reading it fails on its exit code.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
     const pid = child.pid;
     if (pid !== undefined) running.add(pid);
     let out = "";
@@ -147,16 +153,16 @@ function runCommand(
           process.kill(-pid, "SIGKILL");
         } catch {}
       }
-      child.stdout.destroy();
-      child.stderr.destroy();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       settle(() =>
         fail(new Error(`${label}: no answer in ${timeoutMs / 1000}s`)),
       );
     }, timeoutMs);
-    child.stdout.on("data", (d) => {
+    child.stdout?.on("data", (d) => {
       out += d;
     });
-    child.stderr.on("data", (d) => {
+    child.stderr?.on("data", (d) => {
       err += d;
     });
     child.on("error", (e) =>
@@ -206,6 +212,15 @@ async function envGet(name: string): Promise<string> {
 }
 const envSet = (name: string, value: string) =>
   convex("env", "set", name, value);
+/** `env set` with the value on stdin, so it is in no argument list. */
+const envSetFromStdin = (name: string, value: string) =>
+  runCommand(
+    "bunx",
+    ["--bun", "convex", "env", "set", "--env-file", envFile, name],
+    `convex env set ${name}`,
+    CLI_TIMEOUT_MS,
+    value,
+  );
 const envRemove = (name: string) => convex("env", "remove", name);
 
 /** A request to the fake KMS's `/_fake` routes. */
@@ -370,6 +385,56 @@ await probe("runtime refusal", async () => {
     "refused" in answer && answer.refused.includes(RANDOMNESS_REFUSED),
     answer,
   );
+});
+
+type Versions = { component: number[]; own: number[] };
+
+await probe("running action", async () => {
+  const added = secret(
+    `app:2:${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}`,
+  );
+  // Started, not awaited: it stays running while the env changes under it.
+  const running = call<
+    Outcome<{ signalled: boolean; before: Versions; after: Versions }>
+  >("probes:liveEnv", { group: envGroup });
+  // Awaited below; until then its failure is not an unhandled rejection.
+  running.catch(() => {});
+  try {
+    const read = await until(
+      () =>
+        call<Outcome<GetResult>>("probes:getInQuery", {
+          group: envGroup,
+          name: "live-read",
+        }),
+      (o) => gotValue(o) !== undefined,
+      60,
+    );
+    if (gotValue(read) === undefined) {
+      throw new Error("the action never reported its first read");
+    }
+    await envSetFromStdin("SECRETS_KEKS", `${kek1},${added}`);
+    if ((await envGet("SECRETS_KEKS")) !== `${kek1},${added}`) {
+      throw new Error("SECRETS_KEKS from stdin did not read back");
+    }
+    await call("probes:putInMutation", {
+      group: envGroup,
+      name: "live-changed",
+      value: "1",
+    });
+    const answer = await running;
+    const seen = answer.ok ? answer.value : undefined;
+    check(
+      "running action: after convex env set mid-run, its next component call sees SECRETS_KEKS versions 1 and 2, while its own process.env still reads version 1",
+      seen?.signalled === true &&
+        seen.before.component.join() === "1" &&
+        seen.before.own.join() === "1" &&
+        seen.after.component.join() === "1,2" &&
+        seen.after.own.join() === "1",
+      seen ?? failed(answer),
+    );
+  } finally {
+    await envSetFromStdin("SECRETS_KEKS", kek1);
+  }
 });
 
 await probe("kms", async () => {

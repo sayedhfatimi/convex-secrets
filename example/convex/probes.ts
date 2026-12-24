@@ -133,3 +133,42 @@ export const check = internalAction({
   returns: vOutcome,
   handler: (ctx, args) => outcome(() => secretsFor().check(ctx, args)),
 });
+
+/** The version numbers in this function's own `SECRETS_KEKS`, never a key. */
+function ownVersions(): number[] {
+  return (process.env.SECRETS_KEKS ?? "")
+    .split(",")
+    .filter(Boolean)
+    .map((entry) => Number(entry.split(":")[1]));
+}
+
+/**
+ * One action that stays running while `SECRETS_KEKS` changes. It reads the
+ * `app` versions (the component's, through `check`, and its own
+ * `process.env`), puts `live-read` in `group`, polls up to a minute for the
+ * `live-changed` the probe script puts after `convex env set`, then reads
+ * both again. On the self-hosted backend only the component's changes: each
+ * component call is a new execution, while this one keeps the env it read.
+ */
+export const liveEnv = internalAction({
+  args: { group: v.string() },
+  returns: vOutcome,
+  handler: (ctx, { group }) =>
+    outcome(async () => {
+      const secrets = secretsFor();
+      const versions = async () => ({
+        component:
+          (await secrets.check(ctx, { keyring: "app" }))[0]?.versions ?? [],
+        own: ownVersions(),
+      });
+      const before = await versions();
+      await secrets.put(ctx, { group, name: "live-read", value: "1" });
+      let signalled = false;
+      for (let i = 0; i < 60 && !signalled; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        signalled = (await secrets.get(ctx, { group, name: "live-changed" }))
+          .ok;
+      }
+      return { signalled, before, after: await versions() };
+    }),
+});
