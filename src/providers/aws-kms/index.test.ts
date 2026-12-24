@@ -120,6 +120,25 @@ describe("kmsProvider", () => {
     expect(re.DestinationEncryptionContext).toEqual(want);
   });
 
+  test("fixed entries can't overwrite the component's cs: entries", () => {
+    // A recorded config that bypassed the client's checks.
+    const bad: KeyringConfig = {
+      ...decl,
+      context: {
+        "cs:keyring": "other",
+        "cs:group": "other",
+        "cs:tenant": "other",
+        app: "demo",
+      },
+    };
+    expect(encryptionContext(b, bad)).toEqual({
+      "cs:keyring": "users",
+      "cs:group": "user:abc",
+      "cs:tenant": "t1",
+      app: "demo",
+    });
+  });
+
   test("generate stores the response arn", async () => {
     // The reply names KEY2 although KEY was asked for: the reply wins.
     const reply = fixture("generateDataKey.ok");
