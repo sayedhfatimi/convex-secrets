@@ -38,6 +38,8 @@ const TENANT_ARN =
 const OTHER_TENANT_ARN =
   "arn:aws:kms:us-east-1:111122223333:key/mrk-fedcba9876543210fedcba9876543210";
 const SESSION = "test-session-token-do-not-leak-91c3";
+/** A value no table (but its ciphertext), error or log may hold. */
+const PLAINTEXT = "plaintext-sentinel-7f3a91-do-not-store";
 
 const ref = { tenant: "t1", group: "user:abc" };
 
@@ -95,6 +97,36 @@ function install(fake: FakeKms): void {
   registerProvider("aws-kms", fakeKmsProvider(fake, { random: () => 0 }));
 }
 
+/**
+ * Everything a logged or thrown value carries, as text: an `Error`'s name,
+ * message, stack, own fields and cause (recursively), which
+ * `JSON.stringify` alone drops; anything else as JSON, else `String`.
+ */
+function flatten(a: unknown, seen = new Set<unknown>()): string {
+  if (a instanceof Error) {
+    if (seen.has(a)) return "";
+    seen.add(a);
+    let own: string;
+    try {
+      own = JSON.stringify({ ...a });
+    } catch {
+      own = String(Object.keys(a));
+    }
+    return JSON.stringify({
+      name: a.name,
+      message: a.message,
+      stack: a.stack,
+      own,
+      cause: a.cause === undefined ? undefined : flatten(a.cause, seen),
+    });
+  }
+  try {
+    return JSON.stringify(a) ?? String(a);
+  } catch {
+    return String(a);
+  }
+}
+
 /** A failure as plain data an app function can return, or `ok`. */
 type Outcome = {
   code: string;
@@ -103,6 +135,8 @@ type Outcome = {
   tenant?: string;
   group?: string;
   causes?: string[];
+  /** The thrown error itself, flattened. */
+  raw?: string;
 };
 
 async function outcome(p: Promise<unknown>): Promise<Outcome> {
@@ -118,6 +152,7 @@ async function outcome(p: Promise<unknown>): Promise<Outcome> {
       ...(e.tenant === undefined ? {} : { tenant: e.tenant }),
       ...(e.group === undefined ? {} : { group: e.group }),
       ...(e.causes === undefined ? {} : { causes: e.causes }),
+      raw: flatten(e),
     };
   }
 }
@@ -323,6 +358,7 @@ describe("secrets on KMS keyrings", () => {
     // The app now declares another key for the same keyring.
     const moved = client(component, NEXT_ARN);
     fake.calls.length = 0;
+    script.calls = [];
     const read = await inAction(async (ctx) => {
       const got = await moved.getOrThrow(ctx, { ...ref, name: "a" });
       // A put into the old group stays under its DEK and stored key.
@@ -345,6 +381,15 @@ describe("secrets on KMS keyrings", () => {
       };
     });
     expect(read).toEqual({ got: "old", b: "also-old", fresh: "new" });
+    // The callback was asked about the key that wrapped each group: the old
+    // stored ARN for the old group, never the newly declared one.
+    expect(script.calls.map((c) => [c.purpose, c.keyArn, c.tenant])).toEqual([
+      ["unwrap", ARN, ref.tenant],
+      ["unwrap", ARN, ref.tenant],
+      ["generate", NEXT_ARN, "t2"],
+      ["unwrap", ARN, ref.tenant],
+      ["unwrap", NEXT_ARN, "t2"],
+    ]);
     expect(ops(fake)).toEqual([
       ["Decrypt", ARN],
       ["Decrypt", ARN],
@@ -562,7 +607,7 @@ describe("secrets on KMS keyrings", () => {
       await secrets.put(ctx, {
         ...ref,
         name: "a",
-        value: "v",
+        value: PLAINTEXT,
         keyring: "vault",
       });
       await secrets.get(ctx, { ...ref, name: "a" });
@@ -588,7 +633,7 @@ describe("secrets on KMS keyrings", () => {
             tenant: "t2",
             group: "g",
             name: "a",
-            value: "v",
+            value: PLAINTEXT,
             keyring: "vault",
           }),
         ),
@@ -607,15 +652,28 @@ describe("secrets on KMS keyrings", () => {
       "credentials_failed",
     ]);
 
+    // Every row, but a secret's ciphertext (the one place the value is,
+    // sealed); every error as returned and as thrown; every logged argument.
+    const rows = await tables(t);
+    expect(rows.secrets.length).toBeGreaterThan(0);
     const seen = JSON.stringify({
-      tables: await tables(t),
+      tables: {
+        ...rows,
+        secrets: rows.secrets.map((r) => {
+          const { ciphertext: _sealed, ...rest } = r as {
+            ciphertext: string;
+          };
+          return rest;
+        }),
+      },
       errors,
-      logs: logs.map((l) => l.mock.calls),
+      logs: logs.map((l) =>
+        l.mock.calls.map((args) => args.map((a) => flatten(a))),
+      ),
     });
-    for (const secret of [TEST_KEY_ID, TEST_SECRET, SESSION]) {
+    for (const secret of [TEST_KEY_ID, TEST_SECRET, SESSION, PLAINTEXT]) {
       expect(seen).not.toContain(secret);
     }
-    // The value never reached a table either.
-    expect(JSON.stringify((await tables(t)).secrets)).not.toContain('"v"');
+    expect(errors.every((e) => e.raw !== undefined)).toBe(true);
   });
 });
