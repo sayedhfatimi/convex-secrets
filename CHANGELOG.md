@@ -1,8 +1,6 @@
 # Changelog
 
-## Unreleased
-
-### 0.1.0
+## 0.1.0 (2026-12-24)
 
 The first release: a Convex component that stores secrets AES-256-GCM encrypted under one data key per group, each data key wrapped by an env key-encryption key or by AWS KMS. The AWS KMS keyring is supported, live-tested against AWS KMS on 2026-12-24; moves across AWS accounts, KEK rotation across regions or accounts, throttling, Multi-Region keys and per-tenant keys are among what is not proven live ([Verified live, and what is not yet](docs/verified-live.md)).
 
