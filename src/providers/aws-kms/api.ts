@@ -61,6 +61,35 @@ export function kmsCodeOf(e: unknown): string | undefined {
   return e instanceof SecretsError ? awsCodes.get(e) : undefined;
 }
 
+/**
+ * The keys a request names, as an error's words: ` on key <KeyId>`, or for
+ * ReEncrypt ` from key <SourceKeyId> to key <DestinationKeyId>`; `""` when
+ * it names none.
+ */
+function keysNamed(
+  op: KmsOp,
+  body: unknown,
+  clean: (s: string) => string,
+): string {
+  const r = (typeof body === "object" && body !== null ? body : {}) as Record<
+    string,
+    unknown
+  >;
+  const key = (v: unknown) =>
+    typeof v === "string" && v !== "" ? clean(v) : undefined;
+  if (op === "ReEncrypt") {
+    const from = key(r.SourceKeyId);
+    const to = key(r.DestinationKeyId);
+    if (from !== undefined && to !== undefined) {
+      return ` from key ${from} to key ${to}`;
+    }
+    const one = from ?? to;
+    return one === undefined ? "" : ` on key ${one}`;
+  }
+  const k = key(r.KeyId);
+  return k === undefined ? "" : ` on key ${k}`;
+}
+
 /** What failed on the last attempt. */
 type Failure = {
   code: SecretsError["code"];
@@ -82,7 +111,8 @@ type Failure = {
  * signed (a credential no header can carry) is `credentials_failed`, in
  * fixed text. Returns the parsed reply. Every error is a `SecretsError`
  * whose text is scrubbed of the credentials and cut to `MAX_ERROR_MESSAGE`;
- * an `access_denied` carries ranked `causes`.
+ * an `access_denied` carries ranked `causes`, a `key_unavailable` names the
+ * key (or keys) the request named.
  */
 export async function kmsCall(
   pc: ProviderContext,
@@ -111,13 +141,16 @@ export async function kmsCall(
     const message = clean(f.message);
     const after = attempts > 1 ? ` after ${attempts} attempts` : "";
     const why = message === "" ? "" : `: ${message}`;
+    // A key refusal names the key the request named, which AWS's own text
+    // may not ("Invalid arn us-east-1"); a key ARN is an identifier.
+    const on = f.code === "key_unavailable" ? keysNamed(op, body, clean) : "";
     const out: SecretsErrorFields = { ...fields };
     if (f.code === "access_denied") {
       out.causes = causesFor(op, f.awsCode, message);
     }
     const err = new SecretsError(
       f.code,
-      `KMS ${op} failed for keyring "${keyring}"${after} (${clean(f.what)})${why}`,
+      `KMS ${op} failed for keyring "${keyring}"${on}${after} (${clean(f.what)})${why}`,
       out,
     );
     if (f.awsCode !== "") awsCodes.set(err, f.awsCode);
