@@ -63,13 +63,16 @@ export function keyringTarget(
 // Refused: control characters (C0, DEL, C1), lone surrogates, line and
 // paragraph separators, every invisible format character (\p{Cf}: the bidi
 // controls, the zero-width characters, the soft hyphen, the tag characters
-// and more) and the invisible characters outside Cf, U+034F, U+115F, U+1160
-// and U+3164. Any of these can make a name display as another or as nothing.
-// Refusing U+200C/D also refuses them where a script or an emoji sequence
-// joins with them. The `u` flag makes the regex match code points, so it
-// sees the tag characters outside the BMP.
+// and more), unassigned code points (\p{Cn}, as the runtime's Unicode
+// version has it) and the invisible characters outside those categories,
+// U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164 and U+FFA0. Any of these
+// can make a name display as another or as nothing. Refusing U+200C/D also
+// refuses them where a script or an emoji sequence joins with them.
+// Variation selectors are allowed on purpose, though invisible: emoji need
+// U+FE0F. The `u` flag makes the regex match code points, so it sees those
+// outside the BMP.
 const NOT_PRINTABLE =
-  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Cf}]|\u034f|\u115f|\u1160|\u3164/u;
+  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Cf}\p{Cn}]|\u034f|\u115f|\u1160|\u17b4|\u17b5|\u3164|\uffa0/u;
 
 /** Why `value` is not a valid tenant, group or secret name, or null. Never echoes it. */
 export function identifierProblem(what: string, value: unknown): string | null {
