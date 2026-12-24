@@ -27,6 +27,8 @@ import type { CheckReport } from "../shared/types.js";
 
 const ARN =
   "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+const OLD_ARN =
+  "arn:aws:kms:us-east-1:111122223333:key/0987dcba-09fe-87dc-65ba-ab0987654321";
 
 /** Env KEKs by version, as `SECRETS_KEKS` holds them for keyring `app`. */
 const KEKS = {
@@ -415,5 +417,150 @@ describe("check", () => {
     const kept = JSON.stringify(events);
     expect(kept).not.toContain(TEST_SECRET);
     expect(kept).not.toContain(dek);
+  });
+
+  test("disabled key counts the groups on it", async () => {
+    const { t, fake, secrets, inAction } = setup({ keys: [ARN, OLD_ARN] });
+    for (const group of ["a", "b", "c"]) {
+      await inAction((ctx) =>
+        secrets.put(ctx, { group, name: "n", value: "v", keyring: "vault" }),
+      );
+    }
+    // A group pinned to an older key of the keyring is not probed.
+    await inComponent(t, async (ctx) => {
+      const db = ctx.db as unknown as {
+        insert: (table: string, row: unknown) => Promise<unknown>;
+      };
+      await db.insert("groups", {
+        group: "old",
+        keyring: "vault",
+        dekVersion: 1,
+        revision: 0,
+        secretCount: 0,
+        wrappedDek: "AAAA",
+        kek: { kind: "aws-kms", keyArn: OLD_ARN },
+        createdAt: 0,
+        updatedAt: 0,
+      });
+    });
+
+    // The key is fine: no count.
+    const [fine] = await inAction((ctx) =>
+      secrets.check(ctx, { keyring: "vault" }),
+    );
+    expect(fine?.ok).toBe(true);
+    expect(fine?.groupsNeedingMissingVersions).toBeUndefined();
+    expect(stepNames(fine as CheckReport[number])).toEqual(KMS_STEPS);
+
+    const expectCounted = (r: CheckReport[number] | undefined, why: string) => {
+      expect(r?.ok, why).toBe(false);
+      expect(r?.groupsNeedingMissingVersions, why).toBe(3);
+      const groups = stepOf(r as CheckReport[number], "groups");
+      expect(groups?.ok, why).toBe(false);
+      expect(groups?.detail, why).toContain("3 groups");
+    };
+    const checkVault = async () =>
+      (await inAction((ctx) => secrets.check(ctx, { keyring: "vault" })))[0];
+
+    // Found by DescribeKey: disabled, then pending deletion.
+    fake.disableKey(ARN);
+    expectCounted(await checkVault(), "disabled");
+    fake.scheduleKeyDeletion(ARN);
+    expectCounted(await checkVault(), "pending deletion");
+
+    // DescribeKey refused: GenerateDataKey finds the key disabled.
+    install(
+      createFakeKms({
+        keys: [ARN],
+        disabledKeys: [ARN],
+        accessDenied: { DescribeKey: true },
+      }),
+    );
+    const viaGenerate = await checkVault();
+    expect(stepOf(viaGenerate as CheckReport[number], "describe key")?.ok).toBe(
+      true,
+    );
+    expectCounted(viaGenerate, "generate");
+  });
+
+  test("pending deletion is key_unavailable", async () => {
+    const { fake, secrets, inAction } = setup();
+    fake.scheduleKeyDeletion(ARN);
+    const [r] = await inAction((ctx) =>
+      secrets.check(ctx, { keyring: "vault" }),
+    );
+    const describeKey = stepOf(r as CheckReport[number], "describe key");
+    expect(describeKey?.ok).toBe(false);
+    expect(describeKey?.detail).toContain("key_unavailable");
+    expect(describeKey?.detail).toContain("PendingDeletion");
+  });
+
+  test("wrong key usage or spec is key_unavailable", async () => {
+    for (const describeKey of [
+      { KeyUsage: "SIGN_VERIFY" },
+      { KeySpec: "RSA_2048" },
+      { KeyState: "PendingImport" },
+    ]) {
+      const { secrets, inAction } = setup({ describeKey });
+      const [r] = await inAction((ctx) =>
+        secrets.check(ctx, { keyring: "vault" }),
+      );
+      expect(r?.ok).toBe(false);
+      const step = stepOf(r as CheckReport[number], "describe key");
+      expect(step?.ok).toBe(false);
+      expect(step?.detail).toContain("key_unavailable");
+      expect(step?.detail).toContain(Object.values(describeKey)[0]);
+    }
+  });
+
+  test("a credentials refusal at DescribeKey fails, with causes", async () => {
+    const app = testApp();
+    const fake = createFakeKms({ keys: [ARN] });
+    const refuse: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      if (req.headers.get("x-amz-target") === "TrentService.DescribeKey") {
+        return new Response(
+          JSON.stringify({
+            __type: "UnrecognizedClientException",
+            message: "The security token included in the request is invalid.",
+          }),
+          { status: 400 },
+        );
+      }
+      return await fake.fetch(req);
+    };
+    registerProvider(
+      "aws-kms",
+      createKmsProvider({ fetch: refuse, random: () => 0 }),
+    );
+    const secrets = client(app.component);
+    const [r] = await app.inAction((ctx) =>
+      secrets.check(ctx, { keyring: "vault" }),
+    );
+    expect(r?.ok).toBe(false);
+    const step = stepOf(r as CheckReport[number], "describe key");
+    expect(step?.ok).toBe(false);
+    expect(step?.detail).toContain("access_denied");
+    expect(r?.causes?.[0]).toMatch(/access key id/);
+  });
+
+  test("a throw while counting fails that keyring alone, with its event", async () => {
+    const { t, secrets, inAction } = setup();
+    await seed(t, 2, 1, "g");
+    registerProvider("env", {
+      ...envProvider,
+      missing: () => {
+        throw new Error(`boom ${TEST_SECRET}`);
+      },
+    });
+    const report = await inAction((ctx) => secrets.check(ctx, {}));
+    const app = reportOf(report, "app");
+    expect(app.ok).toBe(false);
+    expect(JSON.stringify(app)).not.toContain(TEST_SECRET);
+    expect(reportOf(report, "vault").ok).toBe(true);
+    const { events } = await tables(t);
+    expect(
+      (events ?? []).filter((e) => e.kind === "check").map((e) => e.keyring),
+    ).toEqual(expect.arrayContaining(["app", "vault"]));
   });
 });

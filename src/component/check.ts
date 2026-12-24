@@ -3,7 +3,13 @@ import { detailOf } from "../providers/check.js";
 import { providerFor } from "../providers/registry.js";
 import { CHECK_GROUP, type KekProvider } from "../providers/types.js";
 import { fromConvexError } from "../shared/convexErrors.js";
-import type { CheckReport, KekRef, SecretsConfig } from "../shared/types.js";
+import type {
+  CheckReport,
+  CheckStep,
+  KekRef,
+  KeyringConfig,
+  SecretsConfig,
+} from "../shared/types.js";
 import { vCheckReport, vKekRef } from "../shared/validators.js";
 import { internal } from "./_generated/api.js";
 import {
@@ -54,31 +60,45 @@ export const check = action({
     }),
 });
 
-/** One keyring's report; a thrown error is its failed report. */
+/**
+ * One keyring's report. Anything thrown is contained: by the provider's
+ * check (or before it), as a failed `check` step; while counting, as a
+ * failed `groups` step after the provider's own steps.
+ */
 async function checkKeyring(
   ctx: ActionCtx,
   config: SecretsConfig,
   keyring: string,
 ): Promise<Report> {
-  const { kek: kind } = declaredKeyring(config, keyring);
-  const provider = providerFor(kind);
+  // Read before anything can throw, so a failed report still names it.
+  const kind = (config.keyrings[keyring] as KeyringConfig).kek;
+  const failedStep = (step: string, e: unknown): CheckStep => ({
+    step,
+    ok: false,
+    detail: detailOf(fromConvexError(e), []),
+  });
+  let provider: KekProvider;
   let report: Report;
   try {
+    declaredKeyring(config, keyring);
+    provider = providerFor(kind);
     report = await provider.check(
       actionContext(ctx, config, keyring, kind, { group: CHECK_GROUP }),
     );
   } catch (e) {
+    return { keyring, kind, ok: false, steps: [failedStep("check", e)] };
+  }
+  let count: number | null;
+  try {
+    count = await countMissing(ctx, keyring, provider, report);
+  } catch (e) {
     return {
-      keyring,
-      kind,
+      ...report,
       ok: false,
-      steps: [
-        { step: "check", ok: false, detail: detailOf(fromConvexError(e), []) },
-      ],
+      steps: [...report.steps, failedStep("groups", e)],
     };
   }
-  if (provider.missing === undefined) return report;
-  const count = await countMissing(ctx, keyring, provider, report);
+  if (count === null) return report;
   return {
     ...report,
     ok: report.ok && count === 0,
@@ -97,21 +117,25 @@ async function checkKeyring(
   };
 }
 
-/** How many of `keyring`'s groups need a key `report` found missing, page by page. */
+/**
+ * How many of `keyring`'s groups need a key `report` found missing, page
+ * by page; null when the provider counts nothing (no `missing`, or it
+ * found no key missing).
+ */
 async function countMissing(
   ctx: ActionCtx,
   keyring: string,
   provider: KekProvider,
   report: Report,
-): Promise<number> {
+): Promise<number | null> {
+  const needs = provider.missing?.(report) ?? null;
+  if (needs === null) return null;
   let count = 0;
   let cursor: string | null = null;
   for (;;) {
     const page: { keks: KekRef[]; continueCursor: string; isDone: boolean } =
       await ctx.runQuery(internal.check.keksPage, { keyring, cursor });
-    for (const kek of page.keks) {
-      if (provider.missing?.(report, kek)) count++;
-    }
+    for (const kek of page.keks) if (needs(kek)) count++;
     if (page.isDone) return count;
     cursor = page.continueCursor;
   }

@@ -142,12 +142,14 @@ describe("envProvider", () => {
 
   test("a group needs a missing version unless its own is present", async () => {
     const report = await envProvider.check(context(BOTH));
-    const missing = envProvider.missing;
-    expect(missing).toBeDefined();
-    expect(missing?.(report, { kind: "env", version: 2 })).toBe(false);
-    expect(missing?.(report, { kind: "env", version: 3 })).toBe(true);
+    const needs = envProvider.missing?.(report);
+    expect(needs).toBeTypeOf("function");
+    expect(needs?.({ kind: "env", version: 2 })).toBe(false);
+    expect(needs?.({ kind: "env", version: 3 })).toBe(true);
     const none = await envProvider.check(context(undefined));
-    expect(missing?.(none, { kind: "env", version: 1 })).toBe(true);
+    expect(envProvider.missing?.(none)?.({ kind: "env", version: 1 })).toBe(
+      true,
+    );
   });
 
   test("check reports why keys are not present", async () => {

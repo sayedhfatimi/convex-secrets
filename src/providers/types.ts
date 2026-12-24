@@ -88,12 +88,14 @@ export interface KekProvider {
    */
   check(pc: ProviderContext): Promise<CheckReport[number]>;
   /**
-   * Whether a group whose DEK `kek` wrapped needs a key that `report` (this
-   * keyring's own `check`) found missing. When a provider has it, the
-   * component counts such groups into `groupsNeedingMissingVersions`; it
-   * never reads a `KekRef`'s fields itself.
+   * Which of the keyring's groups need a key that `report` found missing:
+   * a predicate over a group's `kek`, or null when the check found none
+   * missing (then nothing is counted). `report` is the object this
+   * provider's own `check` returned, unchanged. The component counts the
+   * matching groups into `groupsNeedingMissingVersions`; it never reads a
+   * `KekRef`'s fields itself.
    */
-  missing?(report: CheckReport[number], kek: KekRef): boolean;
+  missing?(report: CheckReport[number]): ((kek: KekRef) => boolean) | null;
 }
 
 /** The group a readiness check's probe is bound to (nothing is stored under it). */

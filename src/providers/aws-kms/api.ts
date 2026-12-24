@@ -49,6 +49,18 @@ export function backoffMs(
 
 const defaultFetch: typeof fetch = (input, init) => fetch(input, init);
 
+/**
+ * The AWS error code of each failure `kmsCall` threw, kept beside the error
+ * rather than on it (a `SecretsError` carries no AWS code past this
+ * provider) and never parsed back out of its text.
+ */
+const awsCodes = new WeakMap<SecretsError, string>();
+
+/** The AWS code KMS refused with, when `e` is a `kmsCall` failure that had one. */
+export function kmsCodeOf(e: unknown): string | undefined {
+  return e instanceof SecretsError ? awsCodes.get(e) : undefined;
+}
+
 /** What failed on the last attempt. */
 type Failure = {
   code: SecretsError["code"];
@@ -101,11 +113,13 @@ export async function kmsCall(
     if (f.code === "access_denied") {
       out.causes = causesFor(op, f.awsCode, message);
     }
-    return new SecretsError(
+    const err = new SecretsError(
       f.code,
       `KMS ${op} failed for keyring "${keyring}"${after} (${clean(f.what)})${why}`,
       out,
     );
+    if (f.awsCode !== "") awsCodes.set(err, f.awsCode);
+    return err;
   };
 
   /** One signed attempt: the parsed reply, or what failed. */

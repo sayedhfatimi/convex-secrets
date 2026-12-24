@@ -18,7 +18,7 @@ import {
   type ProviderContext,
   type WrappedDek,
 } from "../types.js";
-import { kmsCall } from "./api.js";
+import { kmsCall, kmsCodeOf } from "./api.js";
 import type { AwsKeys, KmsOp } from "./sign.js";
 
 /**
@@ -403,12 +403,25 @@ export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
         steps: steps.steps,
         ...(causes === undefined ? {} : { causes }),
       });
-      const failed = (step: string, e: unknown) => {
+      /**
+       * A failed step ends the check. When it found the key `tried`
+       * unavailable, the report remembers that key, so `missing` counts the
+       * groups on it.
+       */
+      const failed = (step: string, e: unknown, tried?: string) => {
         steps.fail(step, e);
         if (e instanceof SecretsError && e.causes !== undefined) {
           causes = [...e.causes];
         }
-        return report();
+        const r = report();
+        if (
+          tried !== undefined &&
+          e instanceof SecretsError &&
+          e.code === "key_unavailable"
+        ) {
+          unavailableKeys.set(r, tried);
+        }
+        return r;
       };
 
       let decl: ReturnType<typeof kmsDecl>;
@@ -434,8 +447,8 @@ export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
         });
         steps.pass("describe key", describeKeyDetail(reply, keyId, b));
       } catch (e) {
-        if (!(e instanceof SecretsError && isAccessDenied(e))) {
-          return failed("describe key", e);
+        if (kmsCodeOf(e) !== "AccessDeniedException") {
+          return failed("describe key", e, keyId);
         }
         steps.pass("describe key", DESCRIBE_DENIED);
       }
@@ -462,7 +475,7 @@ export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
             },
           };
         } catch (e) {
-          return failed("generate data key", e);
+          return failed("generate data key", e, keyId);
         }
         const arn = storedArn(wrapped, b);
         steps.pass("generate data key", `under ${arn}`);
@@ -476,7 +489,7 @@ export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
           back = dekOf(reply, "Decrypt", b);
           if (!constantTimeEqual(back, dek)) throw wrappedDekIntegrityFailed(b);
         } catch (e) {
-          return failed("decrypt (pinned)", e);
+          return failed("decrypt (pinned)", e, arn);
         }
         latencyMs = Math.max(0, pc.now() - started);
         steps.pass("decrypt (pinned)", `pinned to ${arn}`);
@@ -493,6 +506,18 @@ export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
         back?.fill(0);
       }
     },
+
+    /**
+     * When the check found the declared key (or the key the probe was
+     * pinned to) unavailable: the groups whose stored key ARN is that key.
+     * Groups pinned to older keys of the keyring, or to per-tenant keys,
+     * are not probed, so they aren't counted. Null otherwise.
+     */
+    missing(report) {
+      const arn = unavailableKeys.get(report);
+      if (arn === undefined) return null;
+      return (kek) => kek.kind === "aws-kms" && kek.keyArn === arn;
+    },
   };
 }
 
@@ -500,12 +525,12 @@ export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
 const DESCRIBE_DENIED =
   "DescribeKey not allowed; usage and spec inferred from the round trip";
 
-/** Whether `e` is KMS's AccessDeniedException itself (not a credentials refusal). */
-function isAccessDenied(e: SecretsError): boolean {
-  return (
-    e.code === "access_denied" && e.message.includes("(AccessDeniedException)")
-  );
-}
+/**
+ * The key each failed check report found unavailable (disabled, pending
+ * deletion, gone or unusable), by the report object `check` returned:
+ * `missing` reads it to count the groups on that key.
+ */
+const unavailableKeys = new WeakMap<object, string>();
 
 /**
  * DescribeKey's answer as the step's detail: the key's ARN, state, usage

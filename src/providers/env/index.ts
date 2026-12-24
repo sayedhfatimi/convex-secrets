@@ -157,8 +157,13 @@ export const envProvider: KekProvider = {
     return { ...report, ok: steps.ok, versions, steps: steps.steps };
   },
 
-  /** A group needs a missing version when its own isn't among those present. */
-  missing(report, kek) {
-    return kek.kind !== "env" || !(report.versions ?? []).includes(kek.version);
+  /**
+   * A group needs a missing version when its own isn't among those present
+   * (all of them, when none is); always counted, so a ready keyring
+   * reports 0.
+   */
+  missing(report) {
+    const present = new Set(report.versions ?? []);
+    return (kek) => kek.kind !== "env" || !present.has(kek.version);
   },
 };
