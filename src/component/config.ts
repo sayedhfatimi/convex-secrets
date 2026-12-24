@@ -1,9 +1,10 @@
 // `recordConfig`, `configByHash` and `configForRow` follow convex-fleet
 // 0.6.0 (src/component/config.ts), same author, Apache-2.0.
 import { normalEndpoint, testEndpointProblem } from "../shared/endpoints.js";
-import { SecretsError } from "../shared/errors.js";
+import { SecretsError, type SecretsErrorFields } from "../shared/errors.js";
 import { keyringTarget } from "../shared/names.js";
 import type { SecretsConfig } from "../shared/types.js";
+import type { Doc } from "./_generated/dataModel.js";
 import type { MutationCtx, QueryCtx } from "./_generated/server.js";
 
 /**
@@ -50,9 +51,10 @@ export async function keyFirstSeen(
 /**
  * Records that `keyring`'s key, as `config` declares it, is seen now,
  * unless it was seen before: at most one row a keyring and key, written
- * only the first time. Run where a key is used: a group's creation, a
- * `rotateKek`, and a rotation's or move's write once it passes the
- * staleness check (`assertKeyCurrent`), before it compares the group.
+ * only the first time. Run where a key is used: a group's creation, and,
+ * once the call passed the staleness check, a rotation's or move's write
+ * (`assertKeyCurrent`, before the write compares the group) and a
+ * `rotateKek` (`keyReplaced`).
  */
 export async function recordKeySeen(
   ctx: MutationCtx,
@@ -63,6 +65,110 @@ export async function recordKeySeen(
   if (target === null) return;
   if ((await keyFirstSeen(ctx, config, keyring)) !== null) return;
   await ctx.db.insert("keySeen", { keyring, target, at: Date.now() });
+}
+
+// ---------------------------------------------------------------------------
+// A call's key against a KEK rotation
+// ---------------------------------------------------------------------------
+
+/** When a job took its current config: its start, or its last resume. */
+export const configTime = (job: Doc<"jobs">): number =>
+  job.configAt ?? job.startedAt;
+
+/**
+ * The keyring's latest `rotateKek` job: its unfinished one or its newest
+ * finished one, whichever took its config later; null if it has none.
+ */
+export async function latestJob(
+  ctx: Pick<QueryCtx, "db">,
+  keyring: string,
+): Promise<Doc<"jobs"> | null> {
+  const open = await ctx.db
+    .query("jobs")
+    .withIndex("by_keyring_finished", (q) =>
+      q.eq("keyring", keyring).eq("finished", false),
+    )
+    .first();
+  const done = await ctx.db
+    .query("jobs")
+    .withIndex("by_keyring_finished", (q) =>
+      q.eq("keyring", keyring).eq("finished", true),
+    )
+    .order("desc")
+    .first();
+  return open === null || (done !== null && configTime(done) > configTime(open))
+    ? done
+    : open;
+}
+
+/**
+ * Whether the call's config declares `keyring` with a key `job` replaced:
+ * another key than the job's config (`keyringTarget`: kind and KMS
+ * `keyId`; env declarations never differ), one the deployment had seen
+ * before the job took its config (`keySeen`). That is a stale deploy,
+ * whatever else its config says. A key never seen before is a newer
+ * config, not a stale one.
+ */
+export async function keyReplaced(
+  ctx: Pick<QueryCtx, "db">,
+  call: { config: SecretsConfig; hash: string },
+  keyring: string,
+  job: Doc<"jobs">,
+): Promise<boolean> {
+  if (job.configHash === call.hash) return false;
+  const seen = await keyFirstSeen(ctx, call.config, keyring);
+  return (
+    seen !== null &&
+    seen < configTime(job) &&
+    keyringTarget(await configForRow(ctx, job), keyring) !==
+      keyringTarget(call.config, keyring)
+  );
+}
+
+/**
+ * `invalid_argument` (nothing written) when the call writing a group's DEK
+ * under `keyring` may undo a KEK rotation: a rotation's or move's write
+ * (`swap`, `moved`). Read against the
+ * keyring's latest job (`latestJob`), it refuses when either holds:
+ *
+ * - **The job started, or resumed, once the call had begun** (`calledAt`),
+ *   under any config, of any kind: it may have re-wrapped the group, or
+ *   passed it, or finished, while the call held a DEK wrapped under the
+ *   key it was replacing (a running action isn't sure to see a changed
+ *   `SECRETS_KEKS`, and a tenant's own KMS key isn't in the config to
+ *   compare).
+ * - **The call's key is one the job replaced** (`keyReplaced`).
+ *
+ * A call that passes both checks records its key as seen, before the write
+ * compares the group (so also when that compare then finds the group
+ * changed); a refused one writes nothing. `refused` words the refusal: what was not done, and the
+ * error's fields. Not retried by the caller's action (reading the group
+ * again can't help): its caller calls again.
+ */
+export async function assertKeyCurrent(
+  ctx: MutationCtx,
+  call: { config: SecretsConfig; hash: string; calledAt: number },
+  keyring: string,
+  refused: { subject: string; fields: SecretsErrorFields },
+): Promise<void> {
+  const latest = await latestJob(ctx, keyring);
+  if (latest !== null) {
+    if (configTime(latest) >= call.calledAt) {
+      throw new SecretsError(
+        "invalid_argument",
+        `${refused.subject}: the key of keyring "${keyring}" was rotated during this call; call again`,
+        refused.fields,
+      );
+    }
+    if (await keyReplaced(ctx, call, keyring, latest)) {
+      throw new SecretsError(
+        "invalid_argument",
+        `${refused.subject}: this call's config declares keyring "${keyring}" with a key a later rotation replaced; call again with the current config`,
+        refused.fields,
+      );
+    }
+  }
+  await recordKeySeen(ctx, call.config, keyring);
 }
 
 /** A recorded config by its hash; `not_found` if it was never recorded. */

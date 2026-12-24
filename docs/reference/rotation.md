@@ -20,11 +20,12 @@ Starts re-wrapping every group of `keyring` under the key new wraps use now: an 
 
 **Errors:**
 
-- `invalid_argument`: the keyring isn't declared.
+- `invalid_argument`: the keyring isn't declared; or the call's config is older than the keyring's last rotation: it declares the keyring with another key than the keyring's latest job (kind and KMS `keyId`), one the deployment had seen before that job took its config. Nothing changed: call again with the current config.
 
 **Behaviour:**
 
 - A keyring has at most one unfinished job. Calling `rotateKek` while one exists resumes it (under this call's config, with its error cleared) and returns its id, so a job that stopped on an outage is resumed by calling again.
+- It refuses a stale config, rather than move every group back under a key the latest job moved them off: the same key check as [`rotateGroup`](#rotategroup)'s second condition. A key never seen before is a newer config, and goes ahead.
 - Each page re-wraps at most 100 groups, one page at a time. A group already under the target key is skipped; a group it can't reach (its key version missing from `SECRETS_KEKS`, its KMS key disabled) is listed in the job's `unavailable` with the reason, never skipped silently, and the job goes on.
 - A failure of a whole page (KMS unavailable, a config error) writes the job's `error` and leaves it unfinished.
 - KMS: a group whose key shares the target's region and account is moved by `ReEncrypt`, so the DEK never leaves KMS; any other by `Decrypt` under its stored key and `Encrypt` under the target. The credentials callback is asked with purpose `rewrap`, and with `wrap` for an `Encrypt`.
