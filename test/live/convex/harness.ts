@@ -1,5 +1,6 @@
 import {
   type CheckReport,
+  type JobStatus,
   type KeyringDecl,
   Secrets,
   SecretsError,
@@ -235,6 +236,23 @@ export function checkSummary(report: CheckReport) {
     aliasCauseListed: (r.causes ?? []).some((c) => c.includes(ALIAS_CAUSE)),
   }));
 }
+
+/** A rotation job as results show it. */
+export const jobSummary = (j: JobStatus | null) =>
+  j === null
+    ? { job: null }
+    : {
+        finished: j.finished,
+        done: j.done,
+        unavailableCount: j.unavailableCount,
+        unavailable: j.unavailable.map((u) => ({
+          ...u,
+          reason: redact(u.reason),
+        })),
+        ...(j.error === undefined ? {} : { error: redact(j.error) }),
+        runMs:
+          j.finishedAt === undefined ? undefined : j.finishedAt - j.startedAt,
+      };
 
 export const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));

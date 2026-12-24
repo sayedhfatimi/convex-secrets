@@ -16,6 +16,7 @@ import {
   CAUSES_NOTE,
   checkSummary,
   client,
+  jobSummary,
   keys,
   kmsRing,
   label,
@@ -115,19 +116,6 @@ async function waitJob(
     await sleep(1500);
   }
 }
-
-const jobSummary = (j: JobStatus | null) =>
-  j === null
-    ? { job: null }
-    : {
-        finished: j.finished,
-        done: j.done,
-        unavailableCount: j.unavailableCount,
-        unavailable: j.unavailable,
-        ...(j.error === undefined ? {} : { error: j.error }),
-        runMs:
-          j.finishedAt === undefined ? undefined : j.finishedAt - j.startedAt,
-      };
 
 /** The recording callback's calls for these keyrings since `since`, keys labelled. */
 async function kmsCallsSince(ctx: Ctx, keyrings: string[], since: number) {
