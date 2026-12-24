@@ -15,3 +15,4 @@ The first release: a Convex component that stores secrets AES-256-GCM encrypted 
 - **Check, events, errors.** `check()` with ranked causes for KMS refusals; `events` and `pruneEvents`; `SecretsError` with nine codes and no value in any message ([Check](docs/check.md), [Events](docs/events.md), [Errors](docs/errors.md)).
 - **Testing.** `@sayedhfatimi/convex-secrets/test`: `register` and an in-memory fake KMS ([Testing](docs/reference/testing.md)).
 - **Stored format version 1**, documented byte for byte with test vectors ([Stored format](docs/format.md)).
+- **Live-tested against AWS KMS** on 2026-12-24: the AWS KMS keyring's live test passed every step against real KMS in `us-east-1`, from the deployed component ([Verified live, and what is not yet](docs/verified-live.md)).

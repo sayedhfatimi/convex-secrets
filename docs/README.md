@@ -26,7 +26,7 @@ These are the pages of the convex-secrets documentation, in reading order. They 
 ## Trust
 
 - [Security](security.md): what the encryption protects against and what it doesn't, randomness, released keys, and the rules for keys and names.
-- [Verified live, and what is not yet](verified-live.md): what is checked today, and what the AWS KMS live test, which has not run yet, will prove.
+- [Verified live, and what is not yet](verified-live.md): what is checked today, what the AWS KMS live test of 2026-12-24 proved, and what is not proven live.
 
 ## Guides
 

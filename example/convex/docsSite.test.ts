@@ -7,7 +7,8 @@ import { describe, expect, test } from "vitest";
 /**
  * The docs site's own gates (it is cloned from its siblings' sites, and its
  * checks accept less than GitHub's renderer does), plus the status of the
- * AWS KMS keyring, which stays experimental until its live test has run.
+ * AWS KMS keyring, which stays experimental until its live test has passed
+ * and the pages are moved on.
  */
 
 const raw = (glob: Record<string, unknown>) => glob as Record<string, string>;
@@ -225,17 +226,18 @@ describe("docs site gates", () => {
 
 /**
  * AWS KMS is called supported only after its live test (spec, Constraints).
- * Until then every page that states its status says this, and none says
- * otherwise. When the live test passes, this test changes with the pages.
+ * Until the pages are moved on, every page that states its status says this,
+ * and none says otherwise. The live test ran on 2026-12-24 and Verified live
+ * records it; the status on the other pages changes, with this test, when
+ * that record has been reviewed.
  */
 const KMS_STATUS = "experimental until its live test has passed";
 
 describe("the AWS KMS keyring's status", () => {
-  test("the README, AWS KMS, Verified live and the changelog state it", () => {
+  test("the README, AWS KMS and the changelog state it", () => {
     const texts = {
       "README.md": pages["../../README.md"],
       "docs/aws-kms.md": pages["../../docs/aws-kms.md"],
-      "docs/verified-live.md": pages["../../docs/verified-live.md"],
       "CHANGELOG.md": changelog,
     };
     const missing = Object.entries(texts)
@@ -244,10 +246,12 @@ describe("the AWS KMS keyring's status", () => {
     expect(missing).toEqual([]);
   });
 
-  test("Verified live says the live test has not run yet", () => {
-    expect(pages["../../docs/verified-live.md"] ?? "").toMatch(
-      /has not run yet/,
-    );
+  test("Verified live records the live run: its date, its commit and what it didn't prove", () => {
+    const page = pages["../../docs/verified-live.md"] ?? "";
+    expect(page).not.toMatch(/has not run yet/);
+    expect(page).toMatch(/2026-12-24/);
+    expect(page).toMatch(/`9e92323`/);
+    expect(page).toMatch(/^## Not proven live$/m);
   });
 
   test("no sentence calls the AWS KMS keyring supported", () => {
