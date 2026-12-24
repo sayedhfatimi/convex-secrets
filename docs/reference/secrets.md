@@ -22,7 +22,7 @@ Makes a group under `keyring`: a new DEK, generated in this action (by WebCrypto
 
 **Errors:**
 
-- `invalid_argument`: a bad tenant or group name, an undeclared keyring, or the group already exists under another keyring.
+- `invalid_argument`: a bad tenant or group name, an undeclared keyring, or the group already exists under another keyring. Also, with nothing created, when the new group could land under a key a KEK rotation replaced: a `rotateKek` job of the keyring started or resumed while the call ran, or the call's config declares the keyring with a key the latest job replaced. Call again (with the current config) ([Rotation](../rotation.md#rotating-a-keyrings-kek)).
 - `key_unavailable`: the keyring's key is missing (an env keyring with no entry in `SECRETS_KEKS`), or KMS reports the key disabled, pending deletion or gone.
 - `access_denied`, `kms_unavailable`, `credentials_failed`: KMS keyrings, as in [Errors](../errors.md).
 
@@ -80,7 +80,7 @@ Stores a value, replacing any earlier one of the same name. From a mutation the 
 
 **Errors:**
 
-- `invalid_argument`: a bad name, a value over 32 KiB, a hint over 64 characters, a `keyring` other than the existing group's, a group already holding 100 secrets (for a new name), or, from an action, a group whose DEK was rotated (or that was deleted) during the put 3 times running.
+- `invalid_argument`: a bad name, a value over 32 KiB, a hint over 64 characters, a `keyring` other than the existing group's, a group already holding 100 secrets (for a new name), or, from an action, a group whose DEK was rotated (or that was deleted) during the put 3 times running. From an action with `keyring`, also a group it would create while a `rotateKek` job of the keyring started or resumed after the put began, or under a config declaring the keyring with a key the latest job replaced: nothing is stored; call again (with the current config).
 - `wrong_context`: from a mutation, the group doesn't exist (creating it needs an action), or the group is on a KMS keyring.
 - `not_found`: from an action, the group doesn't exist and no `keyring` was given.
 - `key_unavailable`, `integrity`, `access_denied`, `kms_unavailable`, `credentials_failed`: the group's DEK couldn't be unwrapped, as in [Errors](../errors.md).

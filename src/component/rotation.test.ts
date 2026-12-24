@@ -2073,6 +2073,47 @@ describe("a call under a config a KEK rotation replaced", () => {
     });
   });
 
+  test("a put that creates a group counts from when the put began", async () => {
+    const app = setup();
+    const { t, fake, secrets, inAction } = app;
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+    );
+    later();
+    // A put to the group: while it unwraps the DEK, the group is deleted
+    // and a KEK rotation of its keyring (same config) runs to the end; then
+    // time moves on, so the put's second attempt, which creates the group
+    // again, starts after the job.
+    const rotation = await kekRotation(app, options(), "vault");
+    const base = fakeKmsProvider(fake, { random: () => 0 });
+    let armed = true;
+    registerProvider("aws-kms", {
+      ...base,
+      async unwrap(pc, b, w) {
+        const dek = await base.unwrap(pc, b, w);
+        if (armed) {
+          armed = false;
+          await t.mutation(api.groups.delete, ref);
+          await rotation();
+          later();
+        }
+        return dek;
+      },
+    });
+    const refused = await inAction((ctx) =>
+      outcome(
+        secrets.put(ctx, { ...ref, name: "a", value: "v-b", keyring: "vault" }),
+      ),
+    );
+    expect(armed).toBe(false);
+    expect(refused).toMatchObject({
+      code: "invalid_argument",
+      keyring: "vault",
+    });
+    expect(refused.message).toContain("was rotated during this call");
+    expect(await groupOf(t, ref.tenant, ref.group)).toBeUndefined();
+  });
+
   test("a group made under a config older than a finished job is refused", async () => {
     const app = setup();
     const { t, component, secrets, inAction } = app;
