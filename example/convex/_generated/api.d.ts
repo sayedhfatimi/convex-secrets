@@ -9,6 +9,11 @@
  */
 
 import type * as credentials from "../credentials.js";
+import type * as crons from "../crons.js";
+import type * as docsTesting from "../docsTesting.js";
+import type * as readmeExamples from "../readmeExamples.js";
+import type * as referenceNames from "../referenceNames.js";
+import type * as referenceSignatures from "../referenceSignatures.js";
 import type * as probes from "../probes.js";
 import type * as secrets from "../secrets.js";
 import type * as usage from "../usage.js";
@@ -21,6 +26,11 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   credentials: typeof credentials;
+  crons: typeof crons;
+  docsTesting: typeof docsTesting;
+  readmeExamples: typeof readmeExamples;
+  referenceNames: typeof referenceNames;
+  referenceSignatures: typeof referenceSignatures;
   probes: typeof probes;
   secrets: typeof secrets;
   usage: typeof usage;

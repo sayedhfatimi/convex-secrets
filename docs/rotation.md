@@ -1,0 +1,107 @@
+# Rotation
+
+Keys can be changed without downtime and without touching a value's plaintext outside the component. There are three operations: rotating a keyring's key-encryption key (KEK) re-wraps every group's data key (DEK), rotating a group's DEK re-encrypts that group's values, and moving a group re-wraps its DEK under another keyring.
+
+| Operation     | Changes                                      | Values re-encrypted | A released key | Runs as                      |
+| ------------- | -------------------------------------------- | ------------------- | -------------- | ---------------------------- |
+| `rotateKek`   | every group's wrapped DEK, under the new KEK | no                  | still valid    | a paged job on the scheduler |
+| `rotateGroup` | one group's DEK                              | yes                 | invalidated    | one action                   |
+| `moveGroup`   | one group's keyring                          | no                  | still valid    | one action                   |
+
+## Rotating a keyring's KEK
+
+Make the new key current first, then run `rotateKek` for the keyring:
+
+- **Env keyring:** add a new version to `SECRETS_KEKS`, keeping the old one ([Env keys](env-keys.md#adding-a-version-and-rotating)). New wraps use the highest version.
+- **KMS keyring:** change the keyring's `keyId` to the new key's ARN (the example reads it from `EXAMPLE_KMS_KEY_ID` on each call, so this is `npx convex env set`, no redeploy). New groups go under the new key at once; existing groups keep reading under the ARN stored with them.
+
+```ts
+/**
+ * Re-wraps every `app` group under the keyring's highest KEK version, after
+ * a new version was added to `SECRETS_KEKS`. Returns the job's id; the job
+ * runs on the scheduler, 100 groups a page. Running it again resumes an
+ * unfinished job.
+ */
+export const rotateAppKek = internalMutation({
+  args: {},
+  returns: v.object({ jobId: v.string() }),
+  handler: async (ctx) => {
+    return await secretsFor().rotateKek(ctx, { keyring: "app" });
+  },
+});
+```
+
+`rotateKek` returns a job id at once. The job re-wraps the keyring's groups 100 a page, one page at a time, each DEK unchanged:
+
+- **KMS, both keys in one region and account:** `ReEncrypt`, so the DEK never leaves KMS. One principal needs `kms:ReEncryptFrom` on the old key and `kms:ReEncryptTo` on the new.
+- **KMS across regions or accounts, and env keyrings:** unwrapped under the old key, wrapped under the new.
+- **A group it can't reach** (its env version missing, its KMS key disabled or gone, access refused) is listed in the job's `unavailable` with the reason, counted in `unavailableCount`, and the job goes on: never skipped silently. The first 50 are listed.
+- **A page that fails as a whole** (KMS unavailable, a config error) writes the job's `error` and stops, unfinished. Call `rotateKek` again: a keyring has at most one unfinished job, and the call resumes it where it stopped.
+
+Watch it with `job`, reactively from a query:
+
+```ts
+/** A rotation job's progress: groups done, groups it could not reach, finished. */
+export const rotation = internalQuery({
+  args: { jobId: v.string() },
+  handler: async (ctx, { jobId }): Promise<JobStatus | null> => {
+    return await secretsFor().job(ctx, { jobId });
+  },
+});
+```
+
+When the job is `finished` with `unavailableCount: 0`, every group is under the new key: an old env version can be removed from `SECRETS_KEKS`, and an old KMS key disabled, then (after a wait you choose) scheduled for deletion. Fix and resume first if any group was unavailable: a group still under a deleted key is lost.
+
+AWS's automatic yearly rotation of a KMS key needs none of this: KMS keeps the old key material under the same ARN.
+
+## Rotating a group's DEK
+
+`rotateGroup` makes a new DEK for one group (under the key its keyring's new wraps use), re-encrypts each of its secrets under it, and swaps them all in one mutation that bumps `dekVersion`. A group holds at most 100 secrets so that this fits one step.
+
+```ts
+/**
+ * A new data key for the user's group, every value re-encrypted under it
+ * (e.g. after a release the app no longer trusts). Internal: the app's own
+ * code decides when.
+ */
+export const rotateUserKey = internalAction({
+  args: { userId: v.string() },
+  returns: v.object({ dekVersion: v.number() }),
+  handler: async (ctx, { userId }): Promise<{ dekVersion: number }> => {
+    return await secretsFor().rotateGroup(ctx, { group: groupOf(userId) });
+  },
+});
+```
+
+- It invalidates every key released before it: that is how to cut off a worker whose key leaked ([Releasing keys](releasing-keys.md#what-rotation-does-to-a-released-key)).
+- A put or delete landing during the rotation makes it read the group again, at most 3 times, then fail with `invalid_argument`. A failed rotation changed nothing: call it again.
+
+## Moving a group to another keyring
+
+`moveGroup` unwraps a group's DEK under its own keyring and wraps it under keyring `to` (the key `to`'s new wraps use for the group's tenant). The values and the DEK are unchanged, so a released key still opens them. Both keyrings must be declared.
+
+```ts
+/**
+ * Moves an app-wide group from the `app` env keyring to the `users` KMS
+ * keyring: its data key is unwrapped under `app` and wrapped by KMS. The
+ * values, and any key released before, are unchanged.
+ */
+export const moveToKms = internalAction({
+  args: { group: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { group }): Promise<null> => {
+    await secretsFor().moveGroup(ctx, { group, to: "users" });
+    return null;
+  },
+});
+```
+
+This is how to:
+
+- move from an env keyring to a KMS keyring, or back ([From env keys to AWS KMS](guides/env-to-kms.md));
+- move between KMS keys in different AWS accounts: each keyring keeps its own credentials callback, so the move needs no cross-account key policy;
+- rename a keyring, since a name is permanent: declare the new one, move every group, then drop the old declaration.
+
+The 0.1.0 live test will cover a move between two keys in one account and a move from an env keyring to KMS; a move across accounts runs the same code with a second callback, and has not been tested across accounts ([Verified live](verified-live.md)).
+
+Moving many groups is one call per group. A failed move changed nothing; call it again.
