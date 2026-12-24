@@ -60,12 +60,14 @@ export function keyringTarget(
 // Tenants, groups and secret names
 // ---------------------------------------------------------------------------
 
-// Control characters (C0, DEL, C1), lone surrogates, line and paragraph
-// separators, and the bidi controls (U+200E/F, U+202A–E, U+2066–9), which
-// can make a name display as another. Everything else printable, in any
-// script, is allowed.
+// Refused: control characters (C0, DEL, C1), lone surrogates, line and
+// paragraph separators, the bidi controls (U+061C, U+200E/F, U+202A–E,
+// U+2066–9) and the zero-width characters (U+200B–D, U+2060, U+FEFF), any
+// of which can make a name display as another or as nothing. Refusing
+// U+200C/D also refuses them where a script or an emoji sequence joins
+// with them. Everything else printable, in any script, is allowed.
 const NOT_PRINTABLE =
-  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/u;
 
 /** Why `value` is not a valid tenant, group or secret name, or null. Never echoes it. */
 export function identifierProblem(what: string, value: unknown): string | null {
