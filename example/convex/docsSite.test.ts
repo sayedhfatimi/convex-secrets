@@ -282,6 +282,8 @@ describe("the AWS KMS keyring's status", () => {
     const section = (next < 0 ? rest : rest.slice(0, next)).toLowerCase();
     const missing = NOT_PROVEN.filter((caveat) => !section.includes(caveat));
     expect(missing).toEqual([]);
+    // Named here only, not wherever the status is stated.
+    expect(section).toContain("refused by a context condition");
   });
 
   test("Verified live records the live run: its date, its commit and what it didn't prove", () => {
