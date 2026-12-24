@@ -21,10 +21,37 @@ export function need(name: string): string {
   return value;
 }
 
-/** Keys A and B (ARNs), read per call. */
+/** The live keys' shape: key ARNs in us-east-1 (an alias ARN or bare id is refused). */
+const KEY_ARN = /^arn:aws:kms:us-east-1:\d{12}:key\/[A-Za-z0-9-]+$/;
+
+/** Keys A and B (ARNs), read and checked per call. */
 export function keys(): { A: string; B: string } {
-  return { A: need("LIVETEST_KMS_KEY_A"), B: need("LIVETEST_KMS_KEY_B") };
+  const read = (name: string) => {
+    const arn = need(name);
+    if (!KEY_ARN.test(arn)) {
+      throw new Error(
+        `${name} is not a key ARN in us-east-1 (arn:aws:kms:us-east-1:<12 digits>:key/<id>)`,
+      );
+    }
+    return arn;
+  };
+  return { A: read("LIVETEST_KMS_KEY_A"), B: read("LIVETEST_KMS_KEY_B") };
 }
+
+/** Where KMS calls go: `override` when `LIVETEST_KMS_ENDPOINT` is set (local fakes only). */
+export const kmsEndpoint = (): "aws" | "override" =>
+  process.env.LIVETEST_KMS_ENDPOINT ? "override" : "aws";
+
+/**
+ * AWS answers an alias ARN in the IAM policy and an unmatched context
+ * condition with the same denial, so `check()` lists both causes for any
+ * refusal: `contextCauseListed` and `aliasCauseListed` show the causes are
+ * offered, not which one applied. The evidence is the controlled change:
+ * step 2 against `lt-a` (only `instance` differs), step 3 refused against
+ * `expect: "ok"` (only the policy version differs).
+ */
+export const CAUSES_NOTE =
+  "AWS's denial text is the same for an alias ARN and an unmatched context condition, so every refusal lists both causes; the flags show they are offered, not which applied. The evidence is the controlled difference: step 2's lt-b2 vs lt-a (only instance differs), step 3 refused vs expect ok (only the policy version differs).";
 
 /** "A" or "B" for the test keys' ARNs, so results name keys without ARNs. */
 export function label(arn: string): string {
@@ -182,6 +209,7 @@ export class Run {
       at: new Date(this.started).toISOString(),
       pass: Object.values(this.expectations).every(Boolean),
       expectations: this.expectations,
+      kmsEndpoint: kmsEndpoint(),
       ...details,
       ops: this.ops,
       totalMs: Date.now() - this.started,

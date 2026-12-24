@@ -2,7 +2,10 @@
  * Task 14 step 5's worker: a plain Bun script that opens a released group
  * outside Convex with only `@sayedhfatimi/convex-secrets/envelope`.
  *
- *   bunx convex run live:step5 | bun test/live/open-sealed.ts
+ *   cd test/live && bunx convex run live:step5 | bun open-sealed.ts
+ *
+ * (In the live run, one command also creates, sets and removes the token:
+ * see the README's step 5.)
  *
  * It reads `live:step5`'s JSON from stdin (the released key arrives through
  * the pipe and never touches disk), fetches the group's `sealed` records
@@ -53,11 +56,13 @@ async function stdin(): Promise<string> {
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
 async function main(): Promise<boolean> {
+  // Stdin first, always: the key leaves the pipe before anything can fail.
+  const text = await stdin();
   const url = need("CONVEX_URL");
   const token = need("LIVETEST_SEALED_TOKEN");
   let input: { release?: Release | null } & Record<string, unknown>;
   try {
-    input = JSON.parse(await stdin());
+    input = JSON.parse(text);
   } catch {
     // Fixed text: a parser's message can quote the input, which holds the key.
     console.log(

@@ -13,6 +13,7 @@ import {
   query,
 } from "./_generated/server";
 import {
+  CAUSES_NOTE,
   checkSummary,
   client,
   keys,
@@ -28,7 +29,7 @@ import {
 
 /**
  * Task 14's live steps 1–5, one internal action each, run by the
- * orchestrator with `bunx convex run live:stepN '<args>'` (see
+ * orchestrator from `test/live` with `bunx convex run live:stepN '<args>'` (see
  * `test/live/README.md`). Each returns JSON for `docs/verified-live.md`:
  * what ran, each operation's outcome (ok, or its error code and causes) and
  * latency, counts, and whether the step's expectations held (`pass`). Test
@@ -100,14 +101,13 @@ async function readBack(
   return all;
 }
 
-/** Polls a rotation job until it finishes or `waitMs` passes. */
+/** Polls a rotation job until it finishes or `deadline` (ms epoch) passes. */
 async function waitJob(
   ctx: Ctx,
   s: Secrets,
   jobId: string,
-  waitMs: number,
+  deadline: number,
 ): Promise<JobStatus | null> {
-  const deadline = Date.now() + waitMs;
   for (;;) {
     const job = await s.job(ctx, { jobId });
     if (job === null || job.finished || job.error !== undefined) return job;
@@ -207,7 +207,9 @@ export const step1 = internalAction({
  * `lt-b2`: key A with `{ instance: "lt-2" }`, which the IAM policy doesn't
  * allow. `createGroup` (GenerateDataKey) must be refused with
  * `access_denied`, and `check()` must list the context condition among its
- * causes.
+ * causes. As a control in the same call, `check()` on `lt-a` (same key,
+ * same credentials, only `instance` differs) must pass: that difference,
+ * not the cause list, is the evidence (`note`).
  */
 export const step2 = internalAction({
   args: {},
@@ -215,7 +217,11 @@ export const step2 = internalAction({
   handler: async (ctx) => {
     const id = runId();
     const run = new Run("step2", id);
-    const s = client({ "lt-b2": kmsRing(keys().A, { instance: "lt-2" }) });
+    const { A } = keys();
+    const s = client({
+      "lt-a": kmsRing(A),
+      "lt-b2": kmsRing(A, { instance: "lt-2" }),
+    });
     const ref = { tenant: `lt-tenant-${id}`, group: `lt2-${id}` };
 
     const created = await run.op("createGroup", () =>
@@ -227,6 +233,11 @@ export const step2 = internalAction({
       (r) => ({ report: checkSummary(r) }),
     );
     const report = checked.ok ? checkSummary(checked.value)[0] : undefined;
+    const control = await run.op(
+      "check lt-a (control: only instance differs)",
+      () => s.check(ctx, { keyring: "lt-a" }),
+      (r) => ({ report: checkSummary(r) }),
+    );
 
     run.expect(
       "createGroup refused with access_denied",
@@ -237,7 +248,12 @@ export const step2 = internalAction({
       "check lists the context condition",
       report?.contextCauseListed === true,
     );
+    run.expect(
+      "control: check lt-a ok",
+      control.ok && control.value.every((r) => r.ok),
+    );
     return run.result({
+      note: CAUSES_NOTE,
       keyring: "lt-b2",
       key: "A",
       context: { instance: "lt-2" },
@@ -299,6 +315,7 @@ export const step3 = internalAction({
       run.expect("round trip ok", read);
     }
     return run.result({
+      note: CAUSES_NOTE,
       expect,
       keyring: "lt-a",
       key: "A",
@@ -325,7 +342,7 @@ type Part = "rotate" | "moveKms" | "moveEnv";
 /**
  * (a) `rotate`: a fresh keyring `lt-r<runId>` on key A, a group with two
  * values; the keyring re-declared on key B and `rotateKek` run, the job
- * awaited (`waitMs`, default 4 minutes); the values read back; then a
+ * awaited; the values read back; then a
  * confirming second `rotateKek`, which must re-wrap nothing (no
  * `kek_rotated` event since it started). The keyring is fresh per run: a
  * key a rotation replaced can't be returned to on that keyring.
@@ -337,8 +354,10 @@ type Part = "rotate" | "moveKms" | "moveEnv";
  * credential purposes asked (`rewrap` = ReEncrypt; `unwrap`+`wrap` =
  * Decrypt+Encrypt) and the key each read unwrapped under. The parts touch
  * disjoint keyrings, so no move overlaps the rotation; run them all
- * (default) or one at a time with `parts`. If the job outlasts `waitMs`,
- * the result says so with its `jobId`: poll `live:jobStatus`, then
+ * (default) or one at a time with `parts`. Both job waits share one
+ * deadline, `waitMs` (default 4 minutes, at most 7.5) from the action's
+ * start, so the action stays well under Convex's 600 s limit. If the job
+ * outlasts it, the result says so with its `jobId`: poll `live:jobStatus`, then
  * `live:verifyGroup` reads the values back against their stored hashes.
  */
 export const step4 = internalAction({
@@ -346,9 +365,10 @@ export const step4 = internalAction({
   returns: v.any(),
   handler: async (ctx, a) => {
     const parts: Part[] = a.parts ?? ["rotate", "moveKms", "moveEnv"];
-    const waitMs = Math.min(a.waitMs ?? 240_000, 300_000);
+    const waitMs = Math.min(a.waitMs ?? 240_000, 450_000);
     const id = runId();
     const run = new Run("step4", id);
+    const deadline = run.started + waitMs;
     const { A, B } = keys();
     const tenant = `lt-tenant-${id}`;
     const details: Record<string, unknown> = { parts };
@@ -377,7 +397,7 @@ export const step4 = internalAction({
       if (started.ok) {
         const waited = await run.op(
           "rotate: job (wait)",
-          () => waitJob(ctx, onB, started.value.jobId, waitMs),
+          () => waitJob(ctx, onB, started.value.jobId, deadline),
           jobSummary,
         );
         job = waited.ok ? waited.value : null;
@@ -400,7 +420,7 @@ export const step4 = internalAction({
         if (second.ok) {
           const waited = await run.op(
             "rotate: confirming job (wait)",
-            () => waitJob(ctx, onB, second.value.jobId, waitMs),
+            () => waitJob(ctx, onB, second.value.jobId, deadline),
             jobSummary,
           );
           confirm = waited.ok ? waited.value : null;
@@ -620,7 +640,8 @@ const STEP5_PREFIX = "lt5-";
  * `release: { group, tenant, key, expected }`, where `key` is the released
  * `ReleasedKey` (the DEK, base64) and `expected` each value's SHA-256. The
  * output must go straight into `test/live/open-sealed.ts` through a pipe
- * (`bunx convex run live:step5 | bun test/live/open-sealed.ts`), never to a
+ * (from `test/live`: `bunx convex run live:step5 | bun open-sealed.ts`,
+ * as one command with the token; see the README), never to a
  * terminal, a file or a log. The key opens only this throwaway group.
  */
 export const step5 = internalAction({
