@@ -29,7 +29,12 @@ import {
   mutation,
   query,
 } from "./_generated/server.js";
-import { configForRow, recordConfig } from "./config.js";
+import {
+  configForRow,
+  keyFirstSeen,
+  recordConfig,
+  recordKeySeen,
+} from "./config.js";
 import { recordEvent } from "./events.js";
 import {
   actionContext,
@@ -93,6 +98,7 @@ export const rotateKek = mutation({
     boundary(async () => {
       declaredKeyring(a.config, a.keyring);
       await recordConfig(ctx, a.config, a.hash);
+      await recordKeySeen(ctx, a.config, a.keyring);
       const open = await ctx.db
         .query("jobs")
         .withIndex("by_keyring_finished", (q) =>
@@ -458,21 +464,21 @@ const configTime = (job: Doc<"jobs">) => job.configAt ?? job.startedAt;
  * latest job (its unfinished one or its newest finished one, whichever
  * took its config later), it refuses when either holds:
  *
- * - **The job started, or resumed, after the call began**, under any
+ * - **The job started, or resumed, once the call had begun**, under any
  *   config, of any kind: it may have re-wrapped the group, or passed it,
  *   while the call held a DEK wrapped under the key it was replacing (a
  *   running action isn't sure to see a changed `SECRETS_KEKS`, and a
  *   tenant's own KMS key isn't in the config to compare).
- * - **The call's config is older than the job's and names another key**:
- *   the job runs under another config, which declares the keyring with
- *   another key (`keyringTarget`: kind and KMS `keyId`; env declarations
- *   never differ), and took it after the call's config was first seen.
- *   That is a stale deploy wrapping under a key the job moved groups off.
+ * - **The call's key is one the job replaced**: the call's config declares
+ *   the keyring with another key than the job's (`keyringTarget`: kind and
+ *   KMS `keyId`; env declarations never differ), and the deployment had
+ *   seen the call's key before the job took its config (`keySeen`). That
+ *   is a stale deploy, whatever else its config says, wrapping under a key
+ *   the job moved groups off. A key never seen before goes ahead.
  *
- * A call under a config newer than the latest job goes ahead: its key is
- * the current one. Records the call's config. `rotateGroup` and
- * `moveGroup` don't retry it (reading the group again can't help): their
- * caller calls again.
+ * Only a write that goes ahead records the call's key as seen (a refused
+ * one writes nothing). `rotateGroup` and `moveGroup` don't retry the
+ * refusal (reading the group again can't help): their caller calls again.
  */
 async function assertKeyCurrent(
   ctx: MutationCtx,
@@ -480,7 +486,6 @@ async function assertKeyCurrent(
   keyring: string,
   where: { tenant?: string; group: string },
 ): Promise<void> {
-  const seen = await recordConfig(ctx, call.config, call.hash);
   const open = await ctx.db
     .query("jobs")
     .withIndex("by_keyring_finished", (q) =>
@@ -498,23 +503,31 @@ async function assertKeyCurrent(
     open === null || (done !== null && configTime(done) > configTime(open))
       ? done
       : open;
-  if (latest === null) return;
-  const fields = groupFields({ ...where, keyring });
-  if (configTime(latest) > call.calledAt) {
-    throw new SecretsError(
-      "invalid_argument",
-      `${describeGroup(where)} was not written: the key of keyring "${keyring}" was rotated during this call; call again`,
-      fields,
-    );
+  if (latest !== null) {
+    const fields = groupFields({ ...where, keyring });
+    if (configTime(latest) >= call.calledAt) {
+      throw new SecretsError(
+        "invalid_argument",
+        `${describeGroup(where)} was not written: the key of keyring "${keyring}" was rotated during this call; call again`,
+        fields,
+      );
+    }
+    const seen = await keyFirstSeen(ctx, call.config, keyring);
+    if (
+      latest.configHash !== call.hash &&
+      seen !== null &&
+      seen < configTime(latest) &&
+      keyringTarget(await configForRow(ctx, latest), keyring) !==
+        keyringTarget(call.config, keyring)
+    ) {
+      throw new SecretsError(
+        "invalid_argument",
+        `${describeGroup(where)} was not written: this call's config declares keyring "${keyring}" with a key a later rotation replaced; call again with the current config`,
+        fields,
+      );
+    }
   }
-  if (latest.configHash === call.hash || configTime(latest) <= seen) return;
-  const theirs = keyringTarget(await configForRow(ctx, latest), keyring);
-  if (theirs === keyringTarget(call.config, keyring)) return;
-  throw new SecretsError(
-    "invalid_argument",
-    `${describeGroup(where)} was not written: this call's config declares keyring "${keyring}" with a key a later rotation replaced; call again with the current config`,
-    fields,
-  );
+  await recordKeySeen(ctx, call.config, keyring);
 }
 
 // ---------------------------------------------------------------------------
