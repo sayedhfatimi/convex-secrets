@@ -124,6 +124,7 @@ Each figure is one operation's time as the live action measured it around the ca
 - **Disabled keys and keys pending deletion counted by `check()`** (`groupsNeedingMissingVersions` on a KMS keyring): unit-tested only. The desk spike recorded KMS's replies for both, but no live `check()` met one.
 - **`DescribeKey` refused**, which `check()` reports as a note and goes on: the live policy allowed it throughout.
 - **IAM conditions refusing on other context keys.** Only the `instance` value was shown to refuse. The policy's other conditions (`cs:keyring`, and no context keys beyond the four) held for every allowed call, but no call was refused by them, and no policy conditioned on `cs:tenant` or `cs:group`.
+- **Decrypt, Encrypt and ReEncrypt refused by a context condition.** Step 2 refused only `GenerateDataKey`, on a create under `instance: lt-2`; no existing wrapped key was used under another context value.
 - **DEK rotation** (`rotateGroup`) on a KMS keyring: not run live.
 - **KEK rotation at scale**: the job re-wrapped one group, so its paging over many groups, and a group unreachable mid-job, are unit-tested only.
 - **Temporary credentials** (a session token from an assumed role): the live callback returned an access key alone.

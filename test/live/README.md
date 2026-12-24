@@ -1,6 +1,6 @@
 # Live test against AWS KMS (Task 14)
 
-The harness for the plan's Task 14, steps 1–7: an app (`convex/`) that mounts the component from this repo's source, one internal action per step, and a plain Bun script for the release. It runs at the desk, by the orchestrator, on the throwaway Convex cloud dev deployment `clear-deer-807` (project `convex-secrets-livetest`), against the KMS keys and IAM user Task 5a made in `us-east-1`. A local rehearsal against a fake KMS is at the end.
+The harness for the plan's Task 14, steps 1–7: an app (`convex/`) that mounts the component from this repo's source, one internal action per step, and a plain Bun script for the release. It runs at the desk, by the orchestrator, on the throwaway Convex cloud dev deployment `<livetest deployment>` (project `convex-secrets-livetest`), against the KMS keys and IAM user Task 5a made in `us-east-1`. A local rehearsal against a fake KMS is at the end.
 
 **Cost:** a handful of KMS requests (about 50 for steps 1–5, counted against the fake; at $0.03 per 10,000), on keys that already exist. CloudTrail event history and the Convex dev deployment cost nothing.
 
@@ -37,10 +37,10 @@ Key ids are read from the deployment's environment on every call (and refused un
 
 Build once: `bun install && bun run build` (step 5 opens with the built `dist/envelope.js`).
 
-Select the deployment, after a preflight: none of `CONVEX_DEPLOY_KEY`, `CONVEX_DEPLOYMENT`, `CONVEX_DEPLOYMENT_TOKEN`, `CONVEX_SELF_HOSTED_URL` or `CONVEX_SELF_HOSTED_ADMIN_KEY` may be exported, since each overrides `test/live/.env.local` and would send this app (and its public `sealedFor`) to another deployment. `deployment select` writes `test/live/.env.local` (ignored by `test/live/.gitignore`, so nothing is left untracked); the names listed must be `clear-deer-807`'s:
+Select the deployment, after a preflight: none of `CONVEX_DEPLOY_KEY`, `CONVEX_DEPLOYMENT`, `CONVEX_DEPLOYMENT_TOKEN`, `CONVEX_SELF_HOSTED_URL` or `CONVEX_SELF_HOSTED_ADMIN_KEY` may be exported, since each overrides `test/live/.env.local` and would send this app (and its public `sealedFor`) to another deployment. `deployment select` writes `test/live/.env.local` (ignored by `test/live/.gitignore`, so nothing is left untracked); the names listed must be `<livetest deployment>`'s:
 
 ```sh
-cd test/live && for n in CONVEX_DEPLOY_KEY CONVEX_DEPLOYMENT CONVEX_DEPLOYMENT_TOKEN CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY; do [ -z "$(printenv "$n")" ] || { echo "$n is exported: unset it" >&2; exit 1; }; done && bunx convex deployment select clear-deer-807 && bunx convex env list --names-only
+cd test/live && for n in CONVEX_DEPLOY_KEY CONVEX_DEPLOYMENT CONVEX_DEPLOYMENT_TOKEN CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY; do [ -z "$(printenv "$n")" ] || { echo "$n is exported: unset it" >&2; exit 1; }; done && bunx convex deployment select '<livetest deployment>' && bunx convex env list --names-only
 ```
 
 Variables:
@@ -156,7 +156,7 @@ Record, with the date and the commit deployed: each step's `pass` and expectatio
 ## Clean-up (orchestrator)
 
 - Remove the deployment's variables, each with `cd test/live && bunx convex env remove <name>`: `LIVETEST_AWS_ACCESS_KEY_ID`, `LIVETEST_AWS_SECRET_ACCESS_KEY`, `LIVETEST_KMS_KEY_A`, `LIVETEST_KMS_KEY_B`, `LIVETEST_SEALED_TOKEN` (if step 5 was interrupted before removing it), and `SECRETS_KEKS` (or, if it held other keyrings' versions, set it back without the `lt-env` version, with the same fetch-and-pipe form as step 0).
-- The access key revoked by Sayed (confirmed); the IAM user and its policy deleted; both keys scheduled for deletion at 7 days. Plutarc's recorded KMS and IAM objects checked unchanged.
+- The access key revoked by Sayed (confirmed); the IAM user and its policy deleted; both keys scheduled for deletion at 7 days. The test AWS account's other recorded KMS and IAM objects checked unchanged.
 
 ## Rehearsing locally (no AWS)
 
