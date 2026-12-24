@@ -79,8 +79,17 @@ function kmsDecl(pc: ProviderContext, b: KekBinding) {
 type Creds = AwsKeys & { keyArn?: string };
 
 /**
+ * A credential with a control character in it, or whitespace before or
+ * after it (a pasted newline, a stray space): it would fail signing with an
+ * error that quotes it, or at AWS as a signature mismatch that names
+ * nothing.
+ */
+const SPOILED = /\p{Cc}|^\s|\s$/u;
+
+/**
  * The app's credentials for one call about `key`. The callback's own error
- * text is never passed on (it may quote a secret).
+ * text is never passed on (it may quote a secret), and a refused credential
+ * is never named or quoted.
  */
 async function askCredentials(
   pc: ProviderContext,
@@ -118,6 +127,17 @@ async function askCredentials(
     throw new SecretsError(
       "credentials_failed",
       `the credentials callback of keyring "${b.keyring}" returned no AWS access key id and secret`,
+      fields,
+    );
+  }
+  if (
+    SPOILED.test(c.accessKeyId) ||
+    SPOILED.test(c.secretAccessKey) ||
+    (c.sessionToken !== undefined && SPOILED.test(c.sessionToken))
+  ) {
+    throw new SecretsError(
+      "credentials_failed",
+      `the credentials callback of keyring "${b.keyring}" returned an AWS access key id, secret or session token holding a control character or starting or ending with whitespace`,
       fields,
     );
   }

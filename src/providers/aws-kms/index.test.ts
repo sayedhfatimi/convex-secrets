@@ -329,6 +329,38 @@ describe("kmsProvider", () => {
     expect(sent).toHaveLength(0);
   });
 
+  test("a credential with a control character or surrounding whitespace is credentials_failed", async () => {
+    const spoil = [
+      (s: string) => `${s}\n`,
+      (s: string) => `${s.slice(0, 4)}\n${s.slice(4)}`,
+      (s: string) => ` ${s}`,
+      (s: string) => `${s}\u0000`,
+    ];
+    for (const field of [
+      "accessKeyId",
+      "secretAccessKey",
+      "sessionToken",
+    ] as const) {
+      for (const f of spoil) {
+        const creds = { ...CREDS, [field]: f(CREDS[field]) };
+        const { fetch, sent } = recorder(["generateDataKey.ok"]);
+        const e = await failure(kmsProvider.generate(context(fetch, creds), b));
+        expect(e.code, field).toBe("credentials_failed");
+        expect(sent, field).toHaveLength(0);
+        expect(e.cause).toBeUndefined();
+        const text = `${e.message} ${JSON.stringify({ ...e })} ${String(e.stack)}`;
+        for (const s of [
+          CREDS.accessKeyId,
+          CREDS.secretAccessKey,
+          CREDS.sessionToken,
+          CREDS[field].slice(4),
+        ]) {
+          expect(text).not.toContain(s);
+        }
+      }
+    }
+  });
+
   test("a callback's own error text is not passed on", async () => {
     const { fetch } = recorder([]);
     const pc: ProviderContext = {

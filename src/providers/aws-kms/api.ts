@@ -78,7 +78,9 @@ type Failure = {
  * with a buffered body and a timeout (`sized`). Throttling, timeouts,
  * internal errors, 5xx and replies that never came are retried, at most
  * `MAX_ATTEMPTS` attempts in all, waiting `backoffMs` through `pc.sleep`;
- * anything else throws at once. Returns the parsed reply. Every error is a
+ * anything else throws at once. A request that can't be signed (a credential
+ * no header can carry) is `credentials_failed`, in fixed text. Returns the
+ * parsed reply. Every error is a
  * `SecretsError` whose text is scrubbed of the credentials and cut to
  * `MAX_ERROR_MESSAGE`; an `access_denied` carries ranked `causes`.
  */
@@ -124,13 +126,25 @@ export async function kmsCall(
 
   /** One signed attempt: the parsed reply, or what failed. */
   const once = async (): Promise<{ reply: unknown } | Failure> => {
-    const req = await signKms(creds, {
-      url,
-      region,
-      op,
-      body: text,
-      now: pc.now(),
-    });
+    let req: Request;
+    try {
+      req = await signKms(creds, {
+        url,
+        region,
+        op,
+        body: text,
+        now: pc.now(),
+      });
+    } catch {
+      // A credential that can't go in a header (a newline in the access key
+      // id or session token) fails here, in an error that quotes the
+      // header: fixed text instead, never the cause.
+      throw new SecretsError(
+        "credentials_failed",
+        `KMS ${op} for keyring "${keyring}" could not be signed: the AWS credentials are not usable`,
+        fields,
+      );
+    }
     let res: Response;
     try {
       res = await send(req.url, await sized(req));
