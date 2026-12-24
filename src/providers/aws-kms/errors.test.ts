@@ -30,21 +30,64 @@ describe("classifyKms", () => {
     ).toMatchObject({ code: "access_denied", retry: false });
   });
 
-  test("unknown code is not retried", () => {
+  test("unknown code is not retried, unless on a 5xx", () => {
     expect(classify("unknownCode")).toMatchObject({
       code: "kms_unavailable",
       retry: false,
       awsCode: "SomethingNewException",
     });
-    // An unlisted code is final even on a 5xx: only a bare 5xx (no AWS
-    // code) is retried.
+    // Every 5xx is retried, whatever its AWS code (orchestrator's
+    // instruction, 2026-12-24: a coded 5xx is as transient as a bare one).
     expect(
       classifyKms(502, body({ __type: "SomethingNewException" })),
-    ).toMatchObject({ code: "kms_unavailable", retry: false });
+    ).toMatchObject({ code: "kms_unavailable", retry: true, throttled: false });
     expect(classifyKms(502, "")).toMatchObject({
       code: "kms_unavailable",
       retry: true,
     });
+  });
+
+  test("every 5xx is retried, a listed final code included", () => {
+    for (const status of [500, 502, 503, 504, 599]) {
+      for (const awsCode of [
+        "",
+        "InternalServerException",
+        "ServiceUnavailableException",
+        "AccessDeniedException",
+        "ValidationException",
+      ]) {
+        const reply = awsCode === "" ? "" : body({ __type: awsCode });
+        expect(classifyKms(status, reply), `${status} ${awsCode}`).toEqual(
+          expect.objectContaining({
+            code: "kms_unavailable",
+            retry: true,
+            throttled: false,
+            awsCode,
+          }),
+        );
+      }
+    }
+    // A retried code keeps what it becomes once the attempts run out.
+    expect(
+      classifyKms(500, body({ __type: "KeyUnavailableException" })),
+    ).toMatchObject({ code: "key_unavailable", retry: true });
+  });
+
+  test("a bare 429 is retried as throttling", () => {
+    expect(classifyKms(429, "")).toEqual({
+      code: "kms_unavailable",
+      retry: true,
+      throttled: true,
+      awsCode: "",
+      message: "",
+    });
+    // A coded 429 classifies by its code.
+    expect(
+      classifyKms(429, body({ __type: "ThrottlingException" })),
+    ).toMatchObject({ retry: true, throttled: true });
+    expect(
+      classifyKms(429, body({ __type: "AccessDeniedException" })),
+    ).toMatchObject({ code: "access_denied", retry: false });
   });
 
   test("namespaced __type is sanitised", () => {

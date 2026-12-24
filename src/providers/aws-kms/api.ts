@@ -76,13 +76,13 @@ type Failure = {
  * One KMS operation: `POST` to the region's KMS host (or `pc.endpoint`),
  * signed for `kms` in `region` at `pc.now()`, sent on the context's `fetch`
  * with a buffered body and a timeout (`sized`). Throttling, timeouts,
- * internal errors, 5xx and replies that never came are retried, at most
- * `MAX_ATTEMPTS` attempts in all, waiting `backoffMs` through `pc.sleep`;
- * anything else throws at once. A request that can't be signed (a credential
- * no header can carry) is `credentials_failed`, in fixed text. Returns the
- * parsed reply. Every error is a
- * `SecretsError` whose text is scrubbed of the credentials and cut to
- * `MAX_ERROR_MESSAGE`; an `access_denied` carries ranked `causes`.
+ * internal errors, every 5xx, a bare 429 and replies that never came are
+ * retried, at most `MAX_ATTEMPTS` attempts in all, waiting `backoffMs`
+ * through `pc.sleep`; anything else throws at once. A request that can't be
+ * signed (a credential no header can carry) is `credentials_failed`, in
+ * fixed text. Returns the parsed reply. Every error is a `SecretsError`
+ * whose text is scrubbed of the credentials and cut to `MAX_ERROR_MESSAGE`;
+ * an `access_denied` carries ranked `causes`.
  */
 export async function kmsCall(
   pc: ProviderContext,
