@@ -156,13 +156,21 @@ const TARGET_PURPOSES: ReadonlySet<Purpose> = new Set<Purpose>([
 
 const isText = (x: unknown): x is string => typeof x === "string" && x !== "";
 
+// A credential with a control character in it, or with whitespace before
+// or after it (a pasted newline, a stray space), would only fail later at
+// AWS, as a signature mismatch that names nothing.
+const SPOILED = /\p{Cc}|^\s|\s$/u;
+
+const isCredential = (x: unknown): x is string => isText(x) && !SPOILED.test(x);
+
 /**
  * A credentials callback's (non-null) answer for one call, checked, as the
  * provider gets it: only the known fields, so nothing else the callback
  * returned travels on. Never echoes a value.
  *
  * - No non-empty `accessKeyId` and `secretAccessKey`, or an empty or
- *   non-string `sessionToken`: `credentials_failed`.
+ *   non-string `sessionToken`, or any of the three holding a control
+ *   character or starting or ending with whitespace: `credentials_failed`.
  * - `keyArn` is kept only for `generate`, `wrap` and `rewrap`, and then
  *   must be a key ARN (`parseKeyArn`: an alias can be repointed), else
  *   `invalid_argument` naming the keyring, never the ARN. For any other
@@ -179,13 +187,13 @@ export function readCredentials(
     typeof answer === "object" && answer !== null ? answer : {}
   ) as Record<string, unknown>;
   if (
-    !isText(c.accessKeyId) ||
-    !isText(c.secretAccessKey) ||
-    (c.sessionToken !== undefined && !isText(c.sessionToken))
+    !isCredential(c.accessKeyId) ||
+    !isCredential(c.secretAccessKey) ||
+    (c.sessionToken !== undefined && !isCredential(c.sessionToken))
   ) {
     throw new SecretsError(
       "credentials_failed",
-      `the credentials callback of keyring "${keyring}" returned no usable AWS access key id and secret`,
+      `the credentials callback of keyring "${keyring}" returned no usable AWS credentials: an access key id and secret are needed, and none of them, nor a session token, may hold a control character or start or end with whitespace`,
       fields,
     );
   }

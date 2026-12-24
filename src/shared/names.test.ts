@@ -11,6 +11,7 @@ import {
   isKeyringName,
   keyringTarget,
   parseKeyArn,
+  readCredentials,
   validateOptions,
 } from "./names.js";
 import type { Credentials, CredentialsArgs, KeyringConfig } from "./types.js";
@@ -275,6 +276,70 @@ describe("names", () => {
     expect(
       codeOf(() => validateOptions(options({ users: kms({ keyId: MRK }) }))),
     ).toBe("ok");
+  });
+});
+
+describe("readCredentials", () => {
+  const FIELDS = { keyring: "users" };
+  const KEY_ID = "AKIAIOSFODNN7EXAMPLE";
+  const SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+  const TOKEN = "FwoGZXIvYXdzEXAMPLETOKEN+/=";
+
+  test("a clean answer passes, sessionToken kept", () => {
+    expect(
+      readCredentials(
+        { accessKeyId: KEY_ID, secretAccessKey: SECRET, sessionToken: TOKEN },
+        "unwrap",
+        FIELDS,
+      ),
+    ).toEqual({
+      accessKeyId: KEY_ID,
+      secretAccessKey: SECRET,
+      sessionToken: TOKEN,
+    });
+  });
+
+  test("control characters and padding are refused, never echoed", () => {
+    const spoil = [
+      (v: string) => ` ${v}`,
+      (v: string) => `${v} `,
+      (v: string) => `${v}\n`,
+      (v: string) => `\t${v}`,
+      (v: string) => `${v}\r\n`,
+      (v: string) => `${v.slice(0, 4)}\u0000${v.slice(4)}`,
+      (v: string) => `${v.slice(0, 4)}\u007f${v.slice(4)}`,
+      (v: string) => `${v.slice(0, 4)}\u0085${v.slice(4)}`,
+      (v: string) => `${v}\u00a0`,
+      (v: string) => `\ufeff${v}`,
+    ];
+    const clean = {
+      accessKeyId: KEY_ID,
+      secretAccessKey: SECRET,
+      sessionToken: TOKEN,
+    };
+    for (const field of [
+      "accessKeyId",
+      "secretAccessKey",
+      "sessionToken",
+    ] as const) {
+      for (const [i, f] of spoil.entries()) {
+        const answer = { ...clean, [field]: f(clean[field]) };
+        let thrown: unknown;
+        try {
+          readCredentials(answer, "generate", FIELDS);
+        } catch (e) {
+          thrown = e;
+        }
+        expect(thrown, `${field} #${i}`).toBeInstanceOf(SecretsError);
+        const e = thrown as SecretsError;
+        expect(e.code, `${field} #${i}`).toBe("credentials_failed");
+        expect(e.keyring).toBe("users");
+        for (const v of Object.values(clean)) {
+          expect(e.message).not.toContain(v);
+          expect(e.message).not.toContain(v.slice(4, 12));
+        }
+      }
+    }
   });
 });
 
