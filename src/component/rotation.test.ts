@@ -612,7 +612,7 @@ describe("KEK rotation", () => {
       return await system.query("_scheduled_functions").collect();
     });
     expect(scheduled.map((s) => [s.name, s.args])).toEqual(
-      Array(2).fill(["rotation:page", [{ jobId }]]),
+      Array(2).fill(["rotation:page", [{ jobId, run: 0 }]]),
     );
     // No such job: null, for garbage and for another table's id.
     const groupId = (await tables(t)).groups[0]?._id as string;
@@ -744,8 +744,11 @@ describe("KEK rotation jobs under races", () => {
     expect(job?.error).not.toContain(TEST_SECRET);
   });
 
-  test("a failure on a later page resumes from its cursor", async () => {
+  test("a resumed job starts over, skipping groups already on target", async () => {
     const { t, secrets, inMutation, inQuery } = setup();
+    // One group the job can't reach (version 3 isn't in SECRETS_KEKS), on
+    // the first page, then 150 it can.
+    await seed(t, 1, 3, "a");
     await seed(t, 150, 1);
     vi.stubEnv("SECRETS_KEKS", keks(1, 2));
     let down = true;
@@ -766,9 +769,61 @@ describe("KEK rotation jobs under races", () => {
     );
     await runJobs(t);
     const failed = await inQuery((ctx) => secrets.job(ctx, { jobId }));
-    expect(failed).toMatchObject({ done: 100, finished: false });
+    expect(failed).toMatchObject({
+      done: 99,
+      finished: false,
+      unavailableCount: 1,
+    });
     expect(failed?.error).toContain("kms_unavailable");
     down = false;
+    await inMutation((ctx) => secrets.rotateKek(ctx, { keyring: "app" }));
+    // The resume counts afresh, from the first page.
+    expect(await inQuery((ctx) => secrets.job(ctx, { jobId }))).toMatchObject({
+      done: 0,
+      unavailable: [],
+      unavailableCount: 0,
+      finished: false,
+    });
+    await runJobs(t);
+    // The unreachable group is listed once, by the pass that finished.
+    expect(await inQuery((ctx) => secrets.job(ctx, { jobId }))).toMatchObject({
+      done: 150,
+      finished: true,
+      unavailable: [{ group: "a-0000", reason: expect.any(String) }],
+      unavailableCount: 1,
+    });
+    const { groups, events } = await tables(t);
+    expect(groups.filter((g) => g.kek.version === 2)).toHaveLength(150);
+    // Page 1's groups, and page 2's first 20 (written before it failed),
+    // were skipped on the resume, not re-wrapped again.
+    expect(events.filter((e) => e.kind === "kek_rotated")).toHaveLength(150);
+  });
+
+  test("a job resumed with a new target moves every group to it", async () => {
+    const { t, secrets, inMutation, inQuery } = setup();
+    await seed(t, 150, 1);
+    vi.stubEnv("SECRETS_KEKS", keks(1, 2));
+    let down = true;
+    registerProvider("env", {
+      ...envProvider,
+      async rekey(pc, b, w) {
+        if (down && b.group >= "g-0120") {
+          throw new SecretsError("kms_unavailable", "down for the test", {
+            keyring: b.keyring,
+            group: b.group,
+          });
+        }
+        return await envProvider.rekey(pc, b, w);
+      },
+    });
+    const { jobId } = await inMutation((ctx) =>
+      secrets.rotateKek(ctx, { keyring: "app" }),
+    );
+    await runJobs(t);
+    // The first page went to version 2; then version 3 is added, and the
+    // job resumed: its target is now version 3.
+    down = false;
+    vi.stubEnv("SECRETS_KEKS", keks(1, 2, 3));
     await inMutation((ctx) => secrets.rotateKek(ctx, { keyring: "app" }));
     await runJobs(t);
     expect(await inQuery((ctx) => secrets.job(ctx, { jobId }))).toMatchObject({
@@ -776,15 +831,79 @@ describe("KEK rotation jobs under races", () => {
       finished: true,
       unavailableCount: 0,
     });
-    const { groups, events } = await tables(t);
-    expect(groups.every((g) => g.kek.version === 2)).toBe(true);
-    // Page 2's first 20 groups were written before it failed, and skipped
-    // (not re-wrapped again) on the resume.
-    expect(events.filter((e) => e.kind === "kek_rotated")).toHaveLength(150);
+    const { groups } = await tables(t);
+    expect(groups.filter((g) => g.kek.version === 3)).toHaveLength(150);
   });
 
-  test("advance and fail keep to the page's cursor and config", async () => {
+  test("a resume stops a page still running, under the same config", async () => {
+    const { t, fake, component, secrets, inAction, inMutation, inQuery } =
+      setup();
+    await inAction(async (ctx) => {
+      for (const g of ["g1", "g2", "g3"]) {
+        await secrets.put(ctx, {
+          group: g,
+          name: "a",
+          value: g,
+          keyring: "vault",
+        });
+      }
+    });
+    const next = client(component, NEXT_ARN);
+    // The first page stops at its first re-wrap until the job has been
+    // resumed, under the same config.
+    let reached = () => {};
+    const started = new Promise<void>((r) => {
+      reached = r;
+    });
+    let open = () => {};
+    const gate = new Promise<void>((r) => {
+      open = r;
+    });
+    const real = fakeKmsProvider(fake, { random: () => 0 });
+    let first = true;
+    registerProvider("aws-kms", {
+      ...real,
+      async rekey(pc, binding, w) {
+        if (first) {
+          first = false;
+          reached();
+          await gate;
+        }
+        return await real.rekey(pc, binding, w);
+      },
+    });
+    const { jobId } = await inMutation((ctx) =>
+      next.rotateKek(ctx, { keyring: "vault" }),
+    );
+    fake.calls.length = 0;
+    const run = runJobs(t);
+    await started;
+    const resumed = await inMutation((ctx) =>
+      next.rotateKek(ctx, { keyring: "vault" }),
+    );
+    expect(resumed.jobId).toBe(jobId);
+    open();
+    await run;
+    // The stopped page made one KMS call (its first group's, not written);
+    // the resumed pass one a group.
+    expect(ops(fake).filter(([op]) => op === "ReEncrypt")).toHaveLength(4);
+    const { groups, events } = await tables(t);
+    expect(groups.map((g) => g.kek.keyArn)).toEqual([
+      NEXT_ARN,
+      NEXT_ARN,
+      NEXT_ARN,
+    ]);
+    expect(events.filter((e) => e.kind === "kek_rotated")).toHaveLength(3);
+    expect(await inQuery((ctx) => next.job(ctx, { jobId }))).toMatchObject({
+      done: 3,
+      unavailableCount: 0,
+      finished: true,
+    });
+  });
+
+  test("advance and fail keep to the page's run, cursor and config", async () => {
     const t = convexTest(schema, componentModules);
+    // A job from before `run` was kept: run 0.
     const jobId = await t.run((ctx) =>
       ctx.db.insert("jobs", {
         kind: "rotateKek",
@@ -797,9 +916,10 @@ describe("KEK rotation jobs under races", () => {
         startedAt: 0,
       }),
     );
-    const advance = (from: string | null, hash = "h1") =>
+    const advance = (from: string | null, hash = "h1", run = 0) =>
       t.mutation(internal.rotation.advance, {
         jobId,
+        run,
         hash,
         from,
         cursor: "c1",
@@ -807,6 +927,8 @@ describe("KEK rotation jobs under races", () => {
         done: 5,
         failed: [{ group: "x", reason: "key_unavailable: gone" }],
       });
+    // A page of another run: nothing counted.
+    expect(await advance(null, "h1", 1)).toBe(false);
     expect(await advance(null)).toBe(true);
     // A second page from the same cursor lost the race: nothing counted.
     expect(await advance(null)).toBe(false);
@@ -818,11 +940,19 @@ describe("KEK rotation jobs under races", () => {
       done: 5,
       unavailableCount: 1,
     });
-    const fail = (a: { from?: string | null; hash?: string }) =>
-      t.mutation(internal.rotation.fail, { jobId, ...a, error: "boom" });
-    // A stale page's failure is ignored: another cursor, another config.
+    const fail = (a: { from?: string | null; hash?: string; run?: number }) =>
+      t.mutation(internal.rotation.fail, {
+        jobId,
+        run: 0,
+        ...a,
+        error: "boom",
+      });
+    // A stale page's failure is ignored: another cursor, another config,
+    // another run (also before the page read the job).
     await fail({ from: null, hash: "h1" });
     await fail({ from: "c1", hash: "h0" });
+    await fail({ from: "c1", hash: "h1", run: 1 });
+    await fail({ run: 1 });
     expect((await job())?.error).toBeUndefined();
     await fail({ from: "c1", hash: "h1" });
     expect((await job())?.error).toBe("boom");

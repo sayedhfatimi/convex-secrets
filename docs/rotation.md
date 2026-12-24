@@ -36,7 +36,7 @@ export const rotateAppKek = internalMutation({
 - **KMS, both keys in one region and account:** `ReEncrypt`, so the DEK never leaves KMS. One principal needs `kms:ReEncryptFrom` on the old key and `kms:ReEncryptTo` on the new.
 - **KMS across regions or accounts, and env keyrings:** unwrapped under the old key, wrapped under the new.
 - **A group it can't reach** (its env version missing, its KMS key disabled or gone, access refused) is listed in the job's `unavailable` with the reason, counted in `unavailableCount`, and the job goes on: never skipped silently. The first 50 are listed.
-- **A page that fails as a whole** (KMS unavailable, a config error) writes the job's `error` and stops, unfinished. Call `rotateKek` again: a keyring has at most one unfinished job, and the call resumes it where it stopped.
+- **A page that fails as a whole** (KMS unavailable, a config error) writes the job's `error` and stops, unfinished. Call `rotateKek` again: a keyring has at most one unfinished job, and the call resumes it under the call's config, starting over from the first page. Groups already on the target are skipped (a check, no re-wrap), and the job's counts start again, so a target changed since the job stopped (a version added meanwhile, say) reaches every group, and a group still unreachable is listed once. A page still running from before the resume stops at its next write.
 - **A job that shows no progress**, unfinished with no `error` and `done` not moving, had a page die without writing one (an action that timed out, say). It is resumed the same way: call `rotateKek` again.
 
 Watch it with `job`, reactively from a query:
@@ -51,7 +51,7 @@ export const rotation = internalQuery({
 });
 ```
 
-A job doesn't revisit the groups it listed as unavailable. Fix what made them unavailable (restore the version, re-enable the key, fix the policy), then, once the job is `finished`, call `rotateKek` again: the new job skips every group already on the target and retries the rest.
+A finished job doesn't revisit the groups it listed as unavailable. Fix what made them unavailable (restore the version, re-enable the key, fix the policy), then, once the job is `finished`, call `rotateKek` again: the new job skips every group already on the target and retries the rest.
 
 A `rotateGroup` or `moveGroup` is refused with `invalid_argument`, changing nothing, when it could put a group back under the old key: one still running when a job of its keyring (for a move, the keyring `to`) starts or resumes, and one that starts later under a config naming a KMS key the deployment had seen before the job replaced it (a deploy not yet updated). Call it again: under the current config it uses the new key ([`rotateGroup`](reference/rotation.md#rotategroup)). A `rotateKek` under such a config is refused the same way, rather than move every group back. This has limits: a tenant's own key from the credentials callback isn't in the config, so only the first refusal covers it; a new group made under the old key isn't covered; and a config changed from key A to B and back to A has its calls under A refused until `rotateKek` runs under A.
 
