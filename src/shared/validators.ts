@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import type { CredentialsArgs, Purpose } from "./types.js";
 
 /** Convex validators mirroring `types.ts`. */
 
@@ -27,6 +28,25 @@ export const credentialsArgs = {
   purpose: vPurpose,
   keyArn: v.string(),
 };
+
+/**
+ * The args the component calls the credentials callback with, as
+ * `credentialsArgs` validates them: `key` is the KMS key ARN the call is
+ * about; `tenant` only when the group has one.
+ */
+export function credentialsCallArgs(
+  keyring: string,
+  purpose: Purpose,
+  key: string,
+  tenant?: string,
+): CredentialsArgs {
+  return {
+    keyring,
+    purpose,
+    keyArn: key,
+    ...(tenant === undefined ? {} : { tenant }),
+  };
+}
 
 /** What the credentials callback returns. */
 export const vCredentials = v.union(
