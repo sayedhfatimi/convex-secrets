@@ -33,8 +33,9 @@ import type { AwsKeys, KmsOp } from "./sign.js";
 const DEK_BYTES = 32;
 
 /**
- * A group's KMS encryption context: the component's own entries (`cs:`
- * keys), then the keyring's fixed entries (which can't use the prefix). The
+ * A group's KMS encryption context: the keyring's fixed entries (which can't
+ * use the prefix), then the component's own entries (`cs:` keys), last so
+ * that a recorded config which bypassed the client can't overwrite them. The
  * same context wraps, unwraps and re-encrypts.
  */
 export function encryptionContext(
@@ -43,10 +44,10 @@ export function encryptionContext(
 ): Record<string, string> {
   const fixed = decl.kek === "aws-kms" ? decl.context : undefined;
   return {
+    ...fixed,
     [`${CONTEXT_PREFIX}keyring`]: b.keyring,
     [`${CONTEXT_PREFIX}group`]: b.group,
     ...(b.tenant ? { [`${CONTEXT_PREFIX}tenant`]: b.tenant } : {}),
-    ...fixed,
   };
 }
 
