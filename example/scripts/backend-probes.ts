@@ -101,45 +101,85 @@ function secret(value: string): string {
 /** How long one `convex` subcommand may take before it is killed. */
 const CLI_TIMEOUT_MS = 120_000;
 
+/** Process groups of commands still running, killed if this script exits first. */
+const running = new Set<number>();
+process.on("exit", () => {
+  for (const pid of running) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {}
+  }
+});
+
 /**
- * Runs a `convex` subcommand (stdin closed, killed after `CLI_TIMEOUT_MS`);
- * its stdout, or throws with its stderr.
+ * Runs `command` (stdin closed) in a process group of its own; its stdout,
+ * or throws with its stderr (redacted). After `timeoutMs` it kills the whole
+ * group and settles at once: `close` never comes while a grandchild (the
+ * `convex` that `bunx` starts, say) still holds the pipes.
  */
-function convex(sub: string, ...args: string[]): Promise<string> {
+function runCommand(
+  command: string,
+  argv: string[],
+  label: string,
+  timeoutMs: number,
+): Promise<string> {
   return new Promise((done, fail) => {
-    const child = spawn(
-      "bunx",
-      ["--bun", "convex", sub, "--env-file", envFile, ...args],
-      { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
-    );
+    const child = spawn(command, argv, {
+      cwd: root,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    });
+    const pid = child.pid;
+    if (pid !== undefined) running.add(pid);
     let out = "";
     let err = "";
-    let timedOut = false;
+    let settled = false;
+    const settle = (finish: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (pid !== undefined) running.delete(pid);
+      finish();
+    };
     const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, CLI_TIMEOUT_MS);
+      if (pid !== undefined) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {}
+      }
+      child.stdout.destroy();
+      child.stderr.destroy();
+      settle(() =>
+        fail(new Error(`${label}: no answer in ${timeoutMs / 1000}s`)),
+      );
+    }, timeoutMs);
     child.stdout.on("data", (d) => {
       out += d;
     });
     child.stderr.on("data", (d) => {
       err += d;
     });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (timedOut) {
-        fail(
-          new Error(
-            `convex ${sub} ${args[0] ?? ""}: no answer in ${CLI_TIMEOUT_MS / 1000}s`,
-          ),
-        );
-      } else if (code === 0) {
-        done(out);
-      } else {
-        fail(new Error(text(`convex ${sub} ${args[0] ?? ""}: ${err.trim()}`)));
-      }
-    });
+    child.on("error", (e) =>
+      settle(() => fail(new Error(text(`${label}: ${e.message}`)))),
+    );
+    child.on("close", (code) =>
+      settle(() =>
+        code === 0
+          ? done(out)
+          : fail(new Error(text(`${label}: ${err.trim()}`))),
+      ),
+    );
   });
+}
+
+/** Runs a `convex` subcommand, killed after `CLI_TIMEOUT_MS`. */
+function convex(sub: string, ...args: string[]): Promise<string> {
+  return runCommand(
+    "bunx",
+    ["--bun", "convex", sub, "--env-file", envFile, ...args],
+    `convex ${sub} ${args[0] ?? ""}`,
+    CLI_TIMEOUT_MS,
+  );
 }
 
 /** A released data key in a function's printed answer (`"dek": "<base64>"`). */
