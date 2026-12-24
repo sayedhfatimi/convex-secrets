@@ -5,6 +5,7 @@ import {
   CREDS,
   fixture,
   KEY,
+  KEY2,
   NOW,
   recorder,
 } from "../../../test/kms.js";
@@ -300,6 +301,61 @@ describe("kmsCall", () => {
     );
     expect(sent).toHaveLength(3);
     expect(e.code).toBe("key_unavailable");
+  });
+
+  test("a key_unavailable error names the key even when AWS's text doesn't", async () => {
+    const { fetch } = recorder([
+      "keyUnavailable",
+      "keyUnavailable",
+      "keyUnavailable",
+    ]);
+    const e = await failure(
+      kmsCall(context(fetch), CREDS, "us-east-1", "Decrypt", decryptBody, {
+        random: () => 0,
+      }),
+    );
+    expect(e.code).toBe("key_unavailable");
+    expect(e.message).toBe(
+      `KMS Decrypt failed for keyring "users" on key ${KEY} after 3 attempts (KeyUnavailableException): The request was rejected because the specified KMS key was not available.`,
+    );
+
+    const cross = recorder(["generateDataKey.crossRegion"]);
+    const nf = await failure(
+      kmsCall(context(cross.fetch), CREDS, "us-west-2", "GenerateDataKey", {
+        KeyId: KEY,
+        KeySpec: "AES_256",
+      }),
+    );
+    expect(nf.message).toBe(
+      `KMS GenerateDataKey failed for keyring "users" on key ${KEY} (NotFoundException): Invalid arn us-east-1`,
+    );
+
+    // ReEncrypt names both keys.
+    const re = recorder(["keyUnavailable", "keyUnavailable", "keyUnavailable"]);
+    const r = await failure(
+      kmsCall(
+        context(re.fetch),
+        CREDS,
+        "us-east-1",
+        "ReEncrypt",
+        { CiphertextBlob: "AAAA", SourceKeyId: KEY, DestinationKeyId: KEY2 },
+        { random: () => 0 },
+      ),
+    );
+    expect(r.message).toContain(`from key ${KEY} to key ${KEY2} after`);
+
+    // Other codes are worded as before.
+    const denied = recorder(["decrypt.accessDenied"]);
+    const d = await failure(
+      kmsCall(
+        context(denied.fetch),
+        CREDS,
+        "us-east-1",
+        "Decrypt",
+        decryptBody,
+      ),
+    );
+    expect(d.message).not.toContain(" on key ");
   });
 
   test("integrity is not retried", async () => {
