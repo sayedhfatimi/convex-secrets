@@ -888,6 +888,59 @@ describe("DEK rotation", () => {
     ).toBe("not_found");
   });
 
+  test("kms dek rotation makes the new dek under the keyring's key", async () => {
+    const { t, fake, component, secrets, inAction } = setup();
+    await inAction(async (ctx) => {
+      await secrets.put(ctx, {
+        ...ref,
+        name: "a",
+        value: "v-a",
+        keyring: "vault",
+      });
+      await secrets.put(ctx, { ...ref, name: "b", value: "v-b" });
+    });
+    const old = await inAction((ctx) =>
+      secrets.releaseKey(ctx, { ...ref, purpose: "worker" }),
+    );
+    // The keyring now declares another key: the new DEK is made under it.
+    const next = client(component, NEXT_ARN);
+    fake.calls.length = 0;
+    expect(await inAction((ctx) => next.rotateGroup(ctx, ref))).toEqual({
+      dekVersion: 2,
+    });
+    // The old DEK by Decrypt pinned to its stored key, the new one by
+    // GenerateDataKey under the declared key.
+    expect(ops(fake)).toEqual([
+      ["Decrypt", ARN],
+      ["GenerateDataKey", NEXT_ARN],
+    ]);
+    const group = await groupOf(t, ref.tenant, ref.group);
+    expect(group?.kek).toEqual({ kind: "aws-kms", keyArn: NEXT_ARN });
+    expect(group?.dekVersion).toBe(2);
+    // The values read under the new key alone.
+    fake.disableKey(ARN);
+    const read = await inAction(async (ctx) => ({
+      values: [
+        await next.getOrThrow(ctx, { ...ref, name: "a" }),
+        await next.getOrThrow(ctx, { ...ref, name: "b" }),
+      ],
+      sealed: await next.sealed(ctx, ref),
+    }));
+    expect(read.values).toEqual(["v-a", "v-b"]);
+    if (read.sealed === null) throw new Error("sealed");
+    expect(read.sealed.dekVersion).toBe(2);
+    // The old released key no longer opens.
+    expect(
+      await openSealed(old, read.sealed).then(
+        () => "ok",
+        (e: SecretsError) => e.code,
+      ),
+    ).toBe("integrity");
+    expect(
+      (await tables(t)).events.filter((e) => e.kind === "dek_rotated"),
+    ).toEqual([expect.objectContaining({ ...ref, keyring: "vault" })]);
+  });
+
   test("put during rotateGroup is never lost", async () => {
     // The component on its own, so a provider hook can call its put
     // mutation while the rotation's action is between its read and swap.

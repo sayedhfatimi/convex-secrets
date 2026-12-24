@@ -483,6 +483,43 @@ describe("check", () => {
     expectCounted(viaGenerate, "generate");
   });
 
+  test("a key found unavailable at the pinned decrypt counts the groups on it", async () => {
+    const { t, fake, secrets, inAction } = setup();
+    for (const group of ["a", "b"]) {
+      await inAction((ctx) =>
+        secrets.put(ctx, { group, name: "n", value: "v", keyring: "vault" }),
+      );
+    }
+    await seed(t, 1, 1, "env");
+    // The key is disabled between the probe's GenerateDataKey and its
+    // pinned Decrypt: DescribeKey and GenerateDataKey pass, Decrypt fails.
+    registerProvider(
+      "aws-kms",
+      createKmsProvider({
+        fetch: async (input, init) => {
+          const reply = await fake.fetch(input, init);
+          if (fake.calls.at(-1)?.op === "GenerateDataKey") {
+            fake.disableKey(ARN);
+          }
+          return reply;
+        },
+        random: () => 0,
+      }),
+    );
+    const [r] = await inAction((ctx) =>
+      secrets.check(ctx, { keyring: "vault" }),
+    );
+    if (r === undefined) throw new Error("no report");
+    expect(r.ok).toBe(false);
+    expect(stepOf(r, "generate data key")?.ok).toBe(true);
+    const pinned = stepOf(r, "decrypt (pinned)");
+    expect(pinned?.ok).toBe(false);
+    expect(pinned?.detail).toContain("key_unavailable");
+    // The two groups on the key, not the env group.
+    expect(r.groupsNeedingMissingVersions).toBe(2);
+    expect(stepOf(r, "groups")?.detail).toContain("2 groups");
+  });
+
   test("pending deletion is key_unavailable", async () => {
     const { fake, secrets, inAction } = setup();
     fake.scheduleKeyDeletion(ARN);
