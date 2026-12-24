@@ -5,7 +5,7 @@ import type { ProviderContext } from "../src/providers/types.js";
 import { SecretsError } from "../src/shared/errors.js";
 import type { KeyringConfig } from "../src/shared/types.js";
 import { FAKE_KMS_KEYS, fakeKmsServer } from "./fake-kms-server.js";
-import { CREDS, NOW } from "./kms.js";
+import { CREDS, fixture, NOW } from "./kms.js";
 
 /**
  * The fake KMS server the backend probes run against, driven through the
@@ -167,9 +167,25 @@ describe("fake KMS server", () => {
   test("an unsigned API request is refused as KMS refuses it", async () => {
     const { local } = setup();
     const { status, json } = await local("POST", "/", { KeyId: KEY1 });
-    expect(status).toBe(400);
-    expect(json).toMatchObject({
-      __type: "MissingAuthenticationTokenException",
+    // As KMS answered an unsigned request live (2026-12-24).
+    const live = fixture("unsigned");
+    expect({ status, json }).toEqual({ status: live.status, json: live.body });
+  });
+
+  test("its replies carry the fields KMS's did live, KeyOrigin included", async () => {
+    const { pc, local } = setup();
+    let seen: Record<string, unknown> | undefined;
+    const spy = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await (pc().fetch as typeof globalThis.fetch)(input, init);
+      seen = (await res.clone().json()) as Record<string, unknown>;
+      return res;
+    }) as typeof globalThis.fetch;
+    await createKmsProvider({ fetch: spy }).generate(pc(KEY1), b);
+    const live = fixture("generateDataKey.ok").body as Record<string, unknown>;
+    expect(Object.keys(seen ?? {}).sort()).toEqual(Object.keys(live).sort());
+    expect(seen?.KeyOrigin).toBe("AWS_KMS");
+    expect((await local("GET", "/_fake/calls")).json).toMatchObject({
+      calls: [{ op: "GenerateDataKey", keyId: KEY1 }],
     });
   });
 });

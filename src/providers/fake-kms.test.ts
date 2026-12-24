@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { CREDS, EU_KEY, KEY, KEY2, NOW } from "../../test/kms.js";
+import { CREDS, EU_KEY, fixture, KEY, KEY2, NOW } from "../../test/kms.js";
 import { toBase64 } from "../crypto/bytes.js";
 import { SecretsError } from "../shared/errors.js";
 import type { KeyringConfig } from "../shared/types.js";
@@ -282,5 +282,173 @@ describe("fake KMS", () => {
       const r = await raw(fake, "GenerateDataKey", body);
       expect(r.json.__type).toBe("ValidationException");
     }
+  });
+});
+
+/** A body's fields and the type of each, as compared with a live reply. */
+const shapeOf = (o: unknown): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(o as Record<string, unknown>)
+      .map(([k, v]): [string, string] => [
+        k,
+        Array.isArray(v) ? "array" : typeof v,
+      ])
+      .sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
+
+/** The live AccessDeniedException `Message` (2026-12-24, us-east-1). */
+const DENIED =
+  /^User: arn:aws:iam::\d{12}:user\/\S+ is not authorized to perform: kms:(\w+) on resource: (\S+) because no identity-based policy allows the kms:\1 action\. Go to https:\/\/\S+\/authorization-details\/(\w+) for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: \3$/;
+
+describe("fake KMS answers as KMS did live (2026-12-24, us-east-1)", () => {
+  test("success replies carry the live fields", async () => {
+    const fake = createFakeKms({ keys: [KEY, KEY2] });
+    const ctx = { "cs:keyring": "users" };
+    const gen = await raw(fake, "GenerateDataKey", {
+      KeyId: KEY,
+      KeySpec: "AES_256",
+      EncryptionContext: ctx,
+    });
+    const dec = await raw(fake, "Decrypt", {
+      CiphertextBlob: gen.json.CiphertextBlob,
+      EncryptionContext: ctx,
+      KeyId: KEY,
+    });
+    const enc = await raw(fake, "Encrypt", {
+      KeyId: KEY2,
+      Plaintext: dec.json.Plaintext,
+      EncryptionContext: ctx,
+    });
+    const re = await raw(fake, "ReEncrypt", {
+      CiphertextBlob: gen.json.CiphertextBlob,
+      SourceKeyId: KEY,
+      SourceEncryptionContext: ctx,
+      DestinationKeyId: KEY2,
+      DestinationEncryptionContext: ctx,
+    });
+    const desc = await raw(fake, "DescribeKey", { KeyId: KEY });
+    for (const [name, r] of [
+      ["generateDataKey.ok", gen],
+      ["decrypt.ok", dec],
+      ["encrypt.ok", enc],
+      ["reEncrypt.ok", re],
+    ] as const) {
+      expect(r.status, name).toBe(200);
+      expect(shapeOf(r.json), name).toEqual(shapeOf(fixture(name).body));
+    }
+    const live = fixture("describeKey.ok").body as { KeyMetadata: unknown };
+    expect(desc.status).toBe(200);
+    expect(shapeOf(desc.json.KeyMetadata)).toEqual(shapeOf(live.KeyMetadata));
+    expect(Object.keys(desc.json)).toEqual(["KeyMetadata"]);
+    expect(gen.json.KeyOrigin).toBe("AWS_KMS");
+    expect(re.json).toMatchObject({
+      KeyId: KEY2,
+      SourceKeyId: KEY,
+      SourceKeyOrigin: "AWS_KMS",
+      DestinationKeyOrigin: "AWS_KMS",
+    });
+  });
+
+  test("AccessDeniedException is a 400 with Message ending in the console link", async () => {
+    for (const name of [
+      "generateDataKey.accessDenied",
+      "generateDataKey.accessDenied.aliasPolicy",
+      "generateDataKey.accessDenied.keyringContext",
+    ]) {
+      const live = fixture(name).body as Record<string, string>;
+      expect(String(live.Message), name).toMatch(DENIED);
+    }
+    for (const fake of [
+      createFakeKms({ keys: [KEY], accessDenied: { GenerateDataKey: true } }),
+      createFakeKms({ keys: [KEY], aliasPolicy: true }),
+    ]) {
+      const r = await raw(fake, "GenerateDataKey", {
+        KeyId: KEY,
+        KeySpec: "AES_256",
+      });
+      expect(r.status).toBe(400);
+      expect(shapeOf(r.json)).toEqual(
+        shapeOf(fixture("generateDataKey.accessDenied").body),
+      );
+      expect(r.json.__type).toBe("AccessDeniedException");
+      const m = DENIED.exec(String(r.json.Message));
+      expect(m?.[1]).toBe("GenerateDataKey");
+      expect(m?.[2]).toBe(KEY);
+    }
+  });
+
+  test("a disabled key and a key pending deletion answer with the live text", async () => {
+    // The live replies name the key KEY2 stands for.
+    const fake = createFakeKms({ keys: [KEY2] });
+    const asLive = (name: string) => fixture(name).body;
+    fake.disableKey(KEY2);
+    const off = await raw(fake, "GenerateDataKey", {
+      KeyId: KEY2,
+      KeySpec: "AES_256",
+    });
+    expect(off).toEqual({
+      status: 400,
+      json: asLive("generateDataKey.disabled"),
+    });
+    fake.scheduleKeyDeletion(KEY2);
+    const gone = await raw(fake, "GenerateDataKey", {
+      KeyId: KEY2,
+      KeySpec: "AES_256",
+    });
+    expect(gone).toEqual({
+      status: 400,
+      json: asLive("generateDataKey.pendingDeletion"),
+    });
+  });
+
+  test("a key ARN sent to another region's endpoint names the ARN's region", async () => {
+    const fake = createFakeKms({ keys: [KEY] });
+    const r = await raw(
+      fake,
+      "GenerateDataKey",
+      { KeyId: KEY, KeySpec: "AES_256" },
+      "us-west-2",
+    );
+    expect(r).toEqual({
+      status: 400,
+      json: fixture("generateDataKey.crossRegion").body,
+    });
+  });
+
+  test("an unsigned request, a wrong context and a wrong pinned key answer as live", async () => {
+    const fake = createFakeKms({ keys: [KEY, KEY2] });
+    const res = await fake.fetch("https://kms.us-east-1.amazonaws.com/", {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-amz-json-1.1",
+        "x-amz-target": "TrentService.DescribeKey",
+      },
+      body: JSON.stringify({ KeyId: KEY }),
+    });
+    const unsigned = fixture("unsigned");
+    expect({ status: res.status, json: await res.json() }).toEqual({
+      status: unsigned.status,
+      json: unsigned.body,
+    });
+
+    const gen = await raw(fake, "GenerateDataKey", {
+      KeyId: KEY,
+      KeySpec: "AES_256",
+      EncryptionContext: { "cs:keyring": "users" },
+    });
+    const wrong = await raw(fake, "Decrypt", {
+      CiphertextBlob: gen.json.CiphertextBlob,
+      EncryptionContext: { "cs:keyring": "other" },
+      KeyId: KEY,
+    });
+    const invalid = fixture("decrypt.invalidCiphertext");
+    expect(wrong).toEqual({ status: invalid.status, json: invalid.body });
+    const pinned = await raw(fake, "Decrypt", {
+      CiphertextBlob: gen.json.CiphertextBlob,
+      EncryptionContext: { "cs:keyring": "users" },
+      KeyId: KEY2,
+    });
+    const incorrect = fixture("decrypt.incorrectKey");
+    expect(pinned).toEqual({ status: incorrect.status, json: incorrect.body });
   });
 });
