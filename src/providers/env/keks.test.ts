@@ -1,7 +1,28 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { toBase64 } from "../../crypto/bytes.js";
 import { SecretsError } from "../../shared/errors.js";
 import { parseKeks } from "./keks.js";
+
+/** Every array `fromBase64` returned, so a test can see what was zeroed. */
+const decoded = vi.hoisted(() => [] as Uint8Array[]);
+
+vi.mock("../../crypto/bytes.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../crypto/bytes.js")>();
+  return {
+    ...real,
+    fromBase64: (text: string) => {
+      const out = real.fromBase64(text);
+      decoded.push(out);
+      return out;
+    },
+  };
+});
+
+afterEach(() => {
+  decoded.length = 0;
+});
+
+const zeroed = (b: Uint8Array) => b.every((x) => x === 0);
 
 const key = (fill: number, length = 32) => new Uint8Array(length).fill(fill);
 const A = toBase64(key(0xfb));
@@ -77,5 +98,25 @@ describe("parseKeks", () => {
     const empty = failure(`users:1:${A},`, A);
     expect(empty.code).toBe("invalid_argument");
     expect(empty.message).toContain("entry 2");
+  });
+
+  test("a refused SECRETS_KEKS leaves no decoded key bytes behind", () => {
+    const short = toBase64(key(0xab, 16));
+    for (const raw of [
+      `users:1:${A},users:2:${B},users:3:${short}`,
+      `users:1:${A},system:1:${B},users:1:${C}`,
+      `users:1:${A},users:2:${B},bad entry`,
+    ]) {
+      decoded.length = 0;
+      failure(raw, A, B, C, short);
+      expect(decoded.length, raw).toBeGreaterThanOrEqual(2);
+      expect(decoded.every(zeroed), raw).toBe(true);
+    }
+  });
+
+  test("a parsed SECRETS_KEKS keeps its keys", () => {
+    const keks = parseKeks(`users:1:${A},users:2:${B}`);
+    expect(keks.get("users")?.get(1)).toEqual(key(0xfb));
+    expect(keks.get("users")?.get(2)).toEqual(key(0xfe));
   });
 });
