@@ -17,7 +17,7 @@ Every KMS call is a `fetch` from a component action, to `https://kms.<region>.am
 | Move a group onto a KMS keyring                            | `Encrypt` (and `Decrypt` when the source is a KMS keyring)      |
 | Check the keyring                                          | `DescribeKey` (optional), `GenerateDataKey`, `Decrypt`          |
 
-Throttling (`ThrottlingException`, an HTTP 400 at KMS) and KMS's retryable 5xx errors are retried up to 3 attempts in all, with backoff, before the call fails with `kms_unavailable`. `AccessDeniedException`, `InvalidCiphertextException` and `IncorrectKeyException` are never retried ([Errors](errors.md)).
+Throttling (`ThrottlingException`, an HTTP 400 at KMS, or a bare HTTP 429), timeouts, `KeyUnavailableException` and every 5xx reply, whatever its code, are retried up to 3 attempts in all, with backoff, before the call fails with `kms_unavailable` (`key_unavailable` for `KeyUnavailableException`). `AccessDeniedException`, `InvalidCiphertextException` and `IncorrectKeyException`, which KMS sends as HTTP 400, are never retried ([Errors](errors.md)).
 
 ## The key
 

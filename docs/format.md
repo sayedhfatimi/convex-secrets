@@ -34,14 +34,14 @@ A value moved to another name, group or tenant, or a wrapped DEK moved to anothe
 <!-- sample: condensed -->
 ```ts
 {
+  ...decl.context, // the keyring's fixed entries
   "cs:keyring": keyring,
   "cs:group": group,
   ...(tenant ? { "cs:tenant": tenant } : {}),
-  ...decl.context, // the keyring's fixed entries
 }
 ```
 
-The `cs:` keys are the component's own; a keyring's fixed `context` keys may not start with `cs:` in any letter case, and no two may differ only by case, since IAM matches context key names case-insensitively. The context holds identifiers only, never a value, because KMS writes it in plain text to CloudTrail. An IAM policy can condition on it, for example with `kms:EncryptionContext:cs:group`.
+The `cs:` keys are the component's own; a keyring's fixed `context` keys may not start with `cs:` in any letter case, and no two may differ only by case, since IAM matches context key names case-insensitively. The `cs:` entries come last, and a fixed key starting with `cs:` is dropped, so a fixed entry can never replace or add one. The context holds identifiers only, never a value, because KMS writes it in plain text to CloudTrail. An IAM policy can condition on it, for example with `kms:EncryptionContext:cs:group`.
 
 ## Released keys
 
