@@ -147,8 +147,9 @@ function ownVersions(): number[] {
  * `app` versions (the component's, through `check`, and its own
  * `process.env`), puts `live-read` in `group`, polls up to a minute for the
  * `live-changed` the probe script puts after `convex env set`, then reads
- * both again. On the self-hosted backend only the component's changes: each
- * component call is a new execution, while this one keeps the env it read.
+ * both again. On the self-hosted backend a component call made afterwards
+ * gets the new value, while a variable this action had already read still
+ * shows the old value.
  */
 export const liveEnv = internalAction({
   args: { group: v.string() },

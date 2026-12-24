@@ -8,9 +8,9 @@
  * the runtime's refusal of `crypto.subtle.generateKey` in a mutation, KMS
  * calls from real actions, the component env bound to the app's
  * `SECRETS_KEKS` and re-read on every call (changed with `convex env set`,
- * no redeploy), what an action still running during such a change sees (its
- * next component call the new value, its own `process.env`, already read,
- * the old one), a released key opened in this process with only
+ * no redeploy), what an action still running during such a change sees (a
+ * component call it makes afterwards gets the new value; a variable it had
+ * already read still shows the old value), a released key opened in this process with only
  * `@sayedhfatimi/convex-secrets/envelope`, and a deployment with
  * `SECRETS_KEKS` unset. Exits 1 if any check fails. CI's `backend` job runs
  * it on every PR; locally, on a fresh backend (it changes the deployment's
@@ -390,9 +390,10 @@ await probe("runtime refusal", async () => {
 type Versions = { component: number[]; own: number[] };
 
 await probe("running action", async () => {
-  const added = secret(
-    `app:2:${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}`,
+  const bytes = secret(
+    Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"),
   );
+  const added = secret(`app:2:${bytes}`);
   // Started, not awaited: it stays running while the env changes under it.
   const running = call<
     Outcome<{ signalled: boolean; before: Versions; after: Versions }>
@@ -410,7 +411,14 @@ await probe("running action", async () => {
       60,
     );
     if (gotValue(read) === undefined) {
-      throw new Error("the action never reported its first read");
+      // What the action itself answered, if it has: usually the cause.
+      const settled = await Promise.race([
+        running.catch((e: Error) => e.message),
+        sleep(10_000).then(() => "still running"),
+      ]);
+      throw new Error(
+        `the action never reported its first read: ${text(settled)}`,
+      );
     }
     await envSetFromStdin("SECRETS_KEKS", `${kek1},${added}`);
     if ((await envGet("SECRETS_KEKS")) !== `${kek1},${added}`) {
@@ -424,7 +432,7 @@ await probe("running action", async () => {
     const answer = await running;
     const seen = answer.ok ? answer.value : undefined;
     check(
-      "running action: after convex env set mid-run, its next component call sees SECRETS_KEKS versions 1 and 2, while its own process.env still reads version 1",
+      "running action: after convex env set mid-run, a component call it makes afterwards sees SECRETS_KEKS versions 1 and 2, while the process.env variable it had already read still shows version 1",
       seen?.signalled === true &&
         seen.before.component.join() === "1" &&
         seen.before.own.join() === "1" &&
@@ -433,6 +441,9 @@ await probe("running action", async () => {
       seen ?? failed(answer),
     );
   } finally {
+    // The action ends by itself (and the CLI is killed at its timeout):
+    // no later probe runs beside it.
+    await running.catch(() => {});
     await envSetFromStdin("SECRETS_KEKS", kek1);
   }
 });
@@ -513,9 +524,10 @@ await probe("release", async () => {
 });
 
 await probe("rotation", async () => {
-  const kek2 = secret(
-    `app:2:${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}`,
+  const bytes = secret(
+    Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"),
   );
+  const kek2 = secret(`app:2:${bytes}`);
   await envSet("SECRETS_KEKS", `${kek1},${kek2}`);
   await envSet("EXAMPLE_KMS_KEY_ID", key2);
   // No redeploy: the next call sees both changes.
