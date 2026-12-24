@@ -51,9 +51,9 @@ export async function keyFirstSeen(
 /**
  * Records that `keyring`'s key, as `config` declares it, is seen now,
  * unless it was seen before: at most one row a keyring and key, written
- * only the first time. Run where a key is used: a group's creation, and,
- * once the call passed the staleness check, a rotation's or move's write
- * (`assertKeyCurrent`, before the write compares the group) and a
+ * only the first time. Run where a key is used, once the call passed the
+ * staleness check: a group's creation and a rotation's or move's write
+ * (`assertKeyCurrent`, before the write compares the group), and a
  * `rotateKek` (`keyReplaced`).
  */
 export async function recordKeySeen(
@@ -128,7 +128,7 @@ export async function keyReplaced(
 /**
  * `invalid_argument` (nothing written) when the call writing a group's DEK
  * under `keyring` may undo a KEK rotation: a rotation's or move's write
- * (`swap`, `moved`). Read against the
+ * (`swap`, `moved`) or a group's creation (`insert`). Read against the
  * keyring's latest job (`latestJob`), it refuses when either holds:
  *
  * - **The job started, or resumed, once the call had begun** (`calledAt`),
