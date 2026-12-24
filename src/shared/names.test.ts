@@ -120,6 +120,12 @@ describe("names", () => {
         "embed\u202a",
         "isolate\u2066",
         "pop\u2069",
+        "alm\u061c",
+        "zwsp\u200b",
+        "zwnj\u200c",
+        "zwj\u200d",
+        "wj\u2060",
+        "bom\ufeff",
       ]) {
         expect(
           codeOf(() => assert(bad)),
