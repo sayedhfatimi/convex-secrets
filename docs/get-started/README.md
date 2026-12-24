@@ -33,11 +33,13 @@ Never write a key into `convex.config.ts`, as a literal or as `process.env.SECRE
 
 ## Make a key
 
-An env keyring's key-encryption key (KEK) is 32 random bytes, standard base64, in an entry `<keyring>:<version>:<key>`. Make one for the keyring `app`, version 1, straight into the deployment's environment, so the key never appears on screen:
+An env keyring's key-encryption key (KEK) is 32 random bytes, standard base64, in an entry `<keyring>:<version>:<key>`. Make one for the keyring `app`, version 1, and pipe it straight into the deployment's environment: `convex env set` reads the value from stdin when none is given, so the key never appears on screen, in shell history or in a process's arguments:
 
 ```sh
-npx convex env set SECRETS_KEKS "app:1:$(openssl rand -base64 32)"
+printf 'app:1:%s' "$(openssl rand -base64 32)" | npx convex env set SECRETS_KEKS
 ```
+
+The CLI also accepts an empty stdin, so a typo in the pipe can set an empty variable without complaint: run the [readiness check](#check-the-keyrings) next, and confirm its `keks present` step passes for `app`.
 
 Use a different key on every deployment (dev, preview, prod), and keep a copy where you keep your other production keys: **a lost KEK makes every group under it unreadable**. Each keyring and each version has its own entry; [Env keys](../env-keys.md) covers adding a version and rotating.
 

@@ -1,6 +1,6 @@
 # Envelope
 
-The functions of `@sayedhfatimi/convex-secrets/envelope`, for code outside Convex: a worker opens a group's values with the key `releaseKey` returned and the records `sealed` returned. The entry imports nothing from `convex` and uses only WebCrypto, so it runs in Bun, Node 20 or later, Deno and browsers. It also exports `SecretsError`, `ErrorCode`, `ReleasedKey`, `SealedGroup` and `SecretRef` ([Types](types.md)).
+The functions of `@sayedhfatimi/convex-secrets/envelope`, for code outside Convex: a worker opens a group's values with the key `releaseKey` returned and the records `sealed` returned. The entry imports nothing from `convex` and uses only WebCrypto, so it runs in Bun, Node 20 or later and Deno, on a worker you trust (never in a browser, which a released key must not reach). It also exports `SecretsError`, `ErrorCode`, `ReleasedKey`, `SealedGroup` and `SecretRef` ([Types](types.md)).
 
 ## `openSealed`
 

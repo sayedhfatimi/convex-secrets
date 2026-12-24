@@ -115,6 +115,6 @@ export const deleteApiKey = mutation({
 });
 ```
 
-Once the wrapped DEK is gone, nothing encrypted under it (a backup of the table, a copied ciphertext, a `sealed` snapshot) can be opened through the component again. A key released before the delete still opens what it was released for: deleting a group doesn't reach a worker that already holds its key. Deleting a user's data for good is `deleteGroup` for each of their groups, and, with a per-tenant KMS key, scheduling the key's deletion ([Tenants](tenants.md#per-tenant-kms-keys)).
+Once the wrapped DEK is gone, nothing encrypted under it (a copied ciphertext, a `sealed` snapshot) can be opened through the component again. **A backup is different**: it still holds the wrapped DEK, so a restored backup opens the group's old values for as long as the key that wrapped it exists. Only retiring that key (the env version, or the KMS key) shreds backups ([Security](security.md#old-keys-and-backups)). A key released before the delete still opens what it was released for: deleting a group doesn't reach a worker that already holds its key. Deleting a user's data for good is `deleteGroup` for each of their groups, and, with a per-tenant KMS key, scheduling the key's deletion ([Tenants](tenants.md#per-tenant-kms-keys)).
 
 Both record an event; [Events](events.md) has the list.

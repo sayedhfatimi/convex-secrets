@@ -1,6 +1,6 @@
 # Envelope
 
-`@sayedhfatimi/convex-secrets/envelope` opens the component's ciphertexts outside Convex, given a group's data key (DEK). It imports nothing from `convex` and uses only WebCrypto, so a worker can install this package and use the entry in Bun, Node 20 or later, Deno or a browser, with no Convex client at all.
+`@sayedhfatimi/convex-secrets/envelope` opens the component's ciphertexts outside Convex, given a group's data key (DEK). It imports nothing from `convex` and uses only WebCrypto, so a worker can install this package and use the entry in Bun, Node 20 or later or Deno, with no Convex client at all. It is for servers you trust, never a browser: a released key must not reach one.
 
 ## What it exports
 

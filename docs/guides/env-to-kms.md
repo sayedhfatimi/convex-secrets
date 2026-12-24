@@ -74,6 +74,8 @@ export const moveToKms = internalAction({
 
 Move one group, check it reads from an action, then the rest, one call per group. A failed move changed nothing: call it again.
 
+A move keeps each group's data key. A backup taken before the move holds it wrapped under the env key, so as long as that env key exists, the backup opens the moved groups' current values. Once every group has moved, run [`rotateGroup`](../rotation.md#rotating-a-groups-dek) for each (a new data key under KMS, values re-encrypted; keys released before stop working), then retire the env key ([Security](../security.md#old-keys-and-backups)).
+
 ## What changes for your code
 
 - **Reads move to actions.** A KMS keyring's group can't be read from a query or a mutation: those calls now fail with `wrong_context` ([Reads and writes](../reads-and-writes.md)). Move every read of a moved group into an action first, or keep query-time secrets (a webhook signing secret, a key convex-objects signs with) on the env keyring.
@@ -82,4 +84,4 @@ Move one group, check it reads from an action, then the rest, one call per group
 
 ## Retire the env keyring
 
-When every group your app kept under the env keyring has moved (your app knows its groups by name, and each move records a `group_moved` event), drop the keyring's declaration and its `SECRETS_KEKS` entries. Keep a copy of the old key until you are sure: a group still under it, found later, needs it to move.
+When every group your app kept under the env keyring has moved (your app knows its groups by name, and each move records a `group_moved` event), and each has been given a new data key with `rotateGroup`, drop the keyring's declaration and its `SECRETS_KEKS` entries. Retiring the key is what stops old backups from opening anything; keep a copy only until you are sure no group is still under it (one found later needs it to move), then destroy it.

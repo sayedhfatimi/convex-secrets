@@ -10,7 +10,7 @@ An env keyring's key-encryption keys (KEKs) live in one environment variable of 
 <keyring>:<version>:<base64 of 32 bytes>
 ```
 
-For example `app:1:<key>,app:2:<key>,settings:1:<key>`, with whitespace around an entry allowed. The keyring is a declared env keyring's name, the version a positive integer, and the key standard base64 (padded) of exactly 32 random bytes. Each keyring has its own entries, so two env keyrings never share key material, and rotating one leaves the others alone.
+For example `app:1:<key>,app:2:<key>,settings:1:<key>`, with whitespace around an entry allowed. The keyring part is any valid keyring name (an entry for a keyring the options don't declare is parsed, checked and unused), the version a positive integer, and the key standard base64 (padded) of exactly 32 random bytes. Each keyring has its own entries, so two env keyrings never share key material, and rotating one leaves the others alone.
 
 - **New wraps use the keyring's highest version.** A new group's DEK, a moved group's and a KEK rotation's are all wrapped under it.
 - **Unwraps use the group's own version**, stored with the group. A group stays readable as long as its version's entry stays in the variable.
@@ -34,11 +34,13 @@ Never pass a literal, and never read `process.env.SECRETS_KEKS` in `convex.confi
 
 ## Making a key
 
-32 random bytes from a cryptographic generator, base64-encoded, set straight into the deployment's environment so the key is never printed:
+32 random bytes from a cryptographic generator, base64-encoded, piped straight into the deployment's environment. `convex env set` reads the value from stdin when none is given, so the key is never printed, never in shell history and never in a process's arguments:
 
 ```sh
-npx convex env set SECRETS_KEKS "app:1:$(openssl rand -base64 32)"
+printf 'app:1:%s' "$(openssl rand -base64 32)" | npx convex env set SECRETS_KEKS
 ```
+
+The CLI accepts an empty stdin too, so confirm with [`check`](check.md) that the keyring's `keks present` step passes.
 
 - **One key per deployment.** Dev, preview and prod each get their own, so a dev database and a prod key never meet.
 - **Keep a copy** where you keep your other production keys (a password manager or a secret store). A lost version makes every group still under it unreadable, for good.
@@ -46,10 +48,16 @@ npx convex env set SECRETS_KEKS "app:1:$(openssl rand -base64 32)"
 
 ## Adding a version and rotating
 
-1. Add the new entry beside the old ones, keeping them: `app:1:<old>,app:2:<new>`. Read the current value from the dashboard and set the whole list again.
+1. Add the new entry beside the old ones, keeping them: `app:1:<old>,app:2:<new>`. Pipe the current list and the new entry back in, so neither key is printed (`env set` from stdin replaces the whole value):
+
+   ```sh
+   printf '%s,app:2:%s' "$(npx convex env get SECRETS_KEKS)" "$(openssl rand -base64 32)" | npx convex env set SECRETS_KEKS
+   ```
+
+   Then run `check`: the `versions` step lists both.
 2. New groups are wrapped under version 2 from the next call. Existing groups still read with version 1.
 3. Run [`rotateKek`](rotation.md#rotating-a-keyrings-kek) for the keyring: a job re-wraps every group under version 2, the DEKs and values unchanged.
-4. When the job is `finished` with `unavailableCount: 0`, every group is under version 2: remove the old entry. [`check`](check.md) then reports `groupsNeedingMissingVersions: 0`.
+4. When the job is `finished` with `unavailableCount: 0`, every group is under version 2: remove the old entry. [`check`](check.md) then reports `groupsNeedingMissingVersions: 0`. Rotation keeps each data key, so a backup taken before it holds the current data keys wrapped under the old version: if a copy of that version may survive anywhere (a leak is the usual reason to rotate), also run `rotateGroup` for each group before removing it ([Security](security.md#old-keys-and-backups)).
 
 ```ts
 /**

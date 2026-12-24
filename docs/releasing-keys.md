@@ -36,7 +36,28 @@ export const startMyJob = mutation({
 });
 ```
 
-2. An internal action releases the key, reads the group's ciphertexts with `sealed`, checks the two DEK versions match (a `rotateGroup` between the two calls would pair an old key with new ciphertexts), and posts both to the worker over HTTPS with the worker's token:
+2. `startMyJob` schedules the example's internal `startWorker` mutation, which takes the trusted `userId` and schedules the internal action `dispatchToWorker`:
+
+```ts
+/**
+ * Starts a user's job on the app's worker. Internal, and `userId` is
+ * trusted: the app's own code calls or schedules it after deciding the user
+ * may start a job (from `ctx.auth` in its own public function), and limits
+ * how often, since each start releases that user's data key.
+ */
+export const startWorker = internalMutation({
+  args: { userId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { userId }): Promise<null> => {
+    await ctx.scheduler.runAfter(0, internal.usage.dispatchToWorker, {
+      userId,
+    });
+    return null;
+  },
+});
+```
+
+3. `dispatchToWorker` releases the key, reads the group's ciphertexts with `sealed`, checks the two DEK versions match (a `rotateGroup` between the two calls would pair an old key with new ciphertexts), and posts both to the worker over HTTPS with the worker's token:
 
 ```ts
 /**
@@ -97,7 +118,7 @@ export const dispatchToWorker = internalAction({
 });
 ```
 
-3. The worker checks the token and opens the values with `openSealed`, using only the envelope entry, with no Convex dependency:
+4. The worker checks the token and opens the values with `openSealed`, using only the envelope entry, with no Convex dependency:
 
 ```ts
 /**
