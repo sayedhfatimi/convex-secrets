@@ -67,6 +67,25 @@ async function wrap(
   };
 }
 
+async function unwrap(
+  pc: ProviderContext,
+  b: KekBinding,
+  w: WrappedDek,
+): Promise<Uint8Array> {
+  // Wrapped by another kind of holder: not ours to open.
+  if (w.kek.kind !== "env") throw wrappedDekIntegrityFailed(b);
+  const { version } = w.kek;
+  const kek = keksFor(pc, fieldsOf(b)).get(b.keyring)?.get(version);
+  if (kek === undefined) {
+    throw new SecretsError(
+      "key_unavailable",
+      `SECRETS_KEKS has no key "${b.keyring}" version ${version}`,
+      fieldsOf(b),
+    );
+  }
+  return unwrapDek(kek, b, version, w.wrappedDek);
+}
+
 export const envProvider: KekProvider = {
   inTransaction: true,
 
@@ -76,20 +95,18 @@ export const envProvider: KekProvider = {
   },
 
   wrap,
+  unwrap,
 
-  async unwrap(pc, b, w) {
-    // Wrapped by another kind of holder: not ours to open.
-    if (w.kek.kind !== "env") throw wrappedDekIntegrityFailed(b);
-    const { version } = w.kek;
-    const kek = keksFor(pc, fieldsOf(b)).get(b.keyring)?.get(version);
-    if (kek === undefined) {
-      throw new SecretsError(
-        "key_unavailable",
-        `SECRETS_KEKS has no key "${b.keyring}" version ${version}`,
-        fieldsOf(b),
-      );
+  async rekey(pc, b, w) {
+    const versions = versionsOf(pc, b.keyring, fieldsOf(b));
+    const highest = Math.max(...versions.keys());
+    if (w.kek.kind === "env" && w.kek.version === highest) return null;
+    const dek = await unwrap(pc, b, w);
+    try {
+      return await wrap(pc, b, dek);
+    } finally {
+      dek.fill(0);
     }
-    return unwrapDek(kek, b, version, w.wrappedDek);
   },
 
   /** The keys present; the component adds what only it can count. */

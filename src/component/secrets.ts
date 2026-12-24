@@ -55,7 +55,7 @@ import {
  * an action.
  */
 
-type SecretRow = Doc<"secrets">;
+export type SecretRow = Doc<"secrets">;
 
 const secretArgs = { ...groupArgs, name: v.string() };
 
@@ -75,7 +75,7 @@ const NOT_FOUND: GetResult = { ok: false, reason: "not_found" };
 // Values and hints
 // ---------------------------------------------------------------------------
 
-const refOf = (
+export const refOf = (
   row: { tenant?: string; group: string },
   name: string,
 ): SecretRef => ({
@@ -142,7 +142,7 @@ function assertSecretRef(a: {
 }
 
 /** The value sealed in `secret`; `integrity` (naming the keyring) when it fails to open. */
-async function openSecret(
+export async function openSecret(
   dek: Uint8Array,
   row: GroupRow,
   secret: Pick<SecretRow, "name" | "ciphertext">,
@@ -159,7 +159,7 @@ async function openSecret(
 }
 
 /** Runs `fn` with an unwrapped DEK, then zeroes it, whatever `fn` did. */
-async function withDek<T>(
+export async function withDek<T>(
   dek: Uint8Array,
   fn: (dek: Uint8Array) => Promise<T>,
 ): Promise<T> {

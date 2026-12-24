@@ -13,6 +13,8 @@ import type * as credentials from "../credentials.js";
 import type * as events from "../events.js";
 import type * as groups from "../groups.js";
 import type * as queries from "../queries.js";
+import type * as release from "../release.js";
+import type * as rotation from "../rotation.js";
 import type * as secrets from "../secrets.js";
 
 import type {
@@ -28,6 +30,8 @@ const fullApi: ApiFromModules<{
   events: typeof events;
   groups: typeof groups;
   queries: typeof queries;
+  release: typeof release;
+  rotation: typeof rotation;
   secrets: typeof secrets;
 }> = anyApi as any;
 

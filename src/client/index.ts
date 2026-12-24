@@ -235,46 +235,83 @@ export class Secrets {
     );
   }
 
-  /** The group's DEK, for a trusted worker; `release_refused` unless the keyring is `releasable`. */
-  releaseKey(
-    _ctx: RunActionCtx,
-    _args: GroupRef & { purpose: string },
+  /**
+   * The group's DEK, for a trusted worker; `release_refused` unless the
+   * group's keyring is `releasable`. Recorded with `purpose`.
+   */
+  async releaseKey(
+    ctx: RunActionCtx,
+    args: GroupRef & { purpose: string },
   ): Promise<ReleasedKey> {
-    return notImplemented();
+    return await call(async () =>
+      ctx.runAction(this.component.release.releaseKey, {
+        ...(await buildConfig(this.options)),
+        ...groupArgs(args),
+        purpose: args.purpose,
+      }),
+    );
   }
 
   /** The group's ciphertexts for a worker holding its DEK, or null. Never plaintext. */
-  sealed(_ctx: RunQueryCtx, _args: GroupRef): Promise<SealedGroup | null> {
-    return notImplemented();
+  async sealed(ctx: RunQueryCtx, args: GroupRef): Promise<SealedGroup | null> {
+    return await call(() =>
+      asQuery(ctx).runQuery(this.component.release.sealed, groupArgs(args)),
+    );
   }
 
-  /** Starts (or resumes) re-wrapping every group of `keyring` under its current KEK. */
-  rotateKek(
-    _ctx: RunMutationCtx,
-    _args: { keyring: KeyringName },
+  /**
+   * Starts (or resumes) re-wrapping every group of `keyring` under its
+   * current KEK, as a job on the scheduler; `job` reports its progress.
+   */
+  async rotateKek(
+    ctx: RunMutationCtx,
+    args: { keyring: KeyringName },
   ): Promise<{ jobId: string }> {
-    return notImplemented();
+    return await call(async () =>
+      asMutation(ctx).runMutation(this.component.rotation.rotateKek, {
+        ...(await buildConfig(this.options)),
+        keyring: args.keyring,
+      }),
+    );
   }
 
   /** A new DEK for the group, its secrets re-encrypted in one step. */
-  rotateGroup(
-    _ctx: RunActionCtx,
-    _args: GroupRef,
+  async rotateGroup(
+    ctx: RunActionCtx,
+    args: GroupRef,
   ): Promise<{ dekVersion: number }> {
-    return notImplemented();
+    return await call(async () =>
+      ctx.runAction(this.component.rotation.rotateGroup, {
+        ...(await buildConfig(this.options)),
+        ...groupArgs(args),
+      }),
+    );
   }
 
   /** Re-wraps the group's DEK under keyring `to`; the DEK and values are unchanged. */
-  moveGroup(
-    _ctx: RunActionCtx,
-    _args: GroupRef & { to: KeyringName },
+  async moveGroup(
+    ctx: RunActionCtx,
+    args: GroupRef & { to: KeyringName },
   ): Promise<void> {
-    return notImplemented();
+    await call(async () =>
+      ctx.runAction(this.component.rotation.moveGroup, {
+        ...(await buildConfig(this.options)),
+        ...groupArgs(args),
+        to: args.to,
+      }),
+    );
   }
 
-  /** A rotation job's progress, or null. */
-  job(_ctx: RunQueryCtx, _args: { jobId: string }): Promise<JobStatus | null> {
-    return notImplemented();
+  /** A rotation job's progress, or null for an id that names no job. */
+  async job(
+    ctx: RunQueryCtx,
+    args: { jobId: string },
+  ): Promise<JobStatus | null> {
+    return await call(() =>
+      asQuery(ctx).runQuery(this.component.rotation.job, {
+        jobId: args.jobId,
+      }),
+    );
   }
 
   /** A readiness round trip for each keyring (or one); stores nothing. */

@@ -68,6 +68,19 @@ export interface KekProvider {
     w: WrappedDek,
     targetKeyArn: string,
   ): Promise<WrappedDek>;
+  /**
+   * Re-wraps `w`'s DEK, unchanged, under the key new wraps of `b` would use
+   * now (KEK rotation): env, the keyring's highest version; KMS, the key the
+   * credentials name for the tenant with purpose `rewrap`, else the
+   * keyring's `keyId`. Null, with nothing else done, when `w` is already
+   * under that key. How it re-wraps (in one call, or by unwrapping and
+   * wrapping) is the provider's.
+   */
+  rekey(
+    pc: ProviderContext,
+    b: KekBinding,
+    w: WrappedDek,
+  ): Promise<WrappedDek | null>;
   /** The keyring's readiness round trip; stores nothing. */
   check(pc: ProviderContext): Promise<CheckReport[number]>;
 }

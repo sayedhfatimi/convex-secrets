@@ -105,7 +105,7 @@ export function bindingOf(row: GroupRow): KekBinding {
   return b;
 }
 
-const wrappedOf = (row: GroupRow): WrappedDek => ({
+export const wrappedOf = (row: GroupRow): WrappedDek => ({
   wrappedDek: row.wrappedDek,
   kek: row.kek,
 });
@@ -175,7 +175,7 @@ function transactionContext(row: GroupRow): ProviderContext {
  * that wrapped the group's DEK (reading it needs that kind's provider and
  * that kind's declaration; moving it is `moveGroup`'s).
  */
-function declaredFor(
+export function declaredFor(
   config: Pick<SecretsConfig, "keyrings">,
   keyring: string,
   kind: KeyringKind,
