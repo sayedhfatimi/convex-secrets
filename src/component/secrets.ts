@@ -158,6 +158,18 @@ async function openSecret(
   }
 }
 
+/** Runs `fn` with an unwrapped DEK, then zeroes it, whatever `fn` did. */
+async function withDek<T>(
+  dek: Uint8Array,
+  fn: (dek: Uint8Array) => Promise<T>,
+): Promise<T> {
+  try {
+    return await fn(dek);
+  } finally {
+    dek.fill(0);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Rows
 // ---------------------------------------------------------------------------
@@ -255,8 +267,9 @@ export const putMutation = mutation({
       if (a.keyring !== undefined) assertSameKeyring(row, a.keyring);
       transactionProvider(row);
       const existing = await roomFor(ctx, row, a.name);
-      const dek = await dekInTransaction(row);
-      const ciphertext = await sealValue(dek, refOf(row, a.name), a.value);
+      const ciphertext = await withDek(await dekInTransaction(row), (dek) =>
+        sealValue(dek, refOf(row, a.name), a.value),
+      );
       await writeSecret(ctx, row, existing, a.name, ciphertext, hint);
       return null;
     }),
@@ -292,6 +305,8 @@ export const putAction = action({
                 { ...groupFields(a), secretName: a.name },
               );
             }
+            // A DEK from an earlier attempt whose group went away is spent.
+            fresh?.dek.fill(0);
             fresh = (
               await createIn(ctx, {
                 config: a.config,
@@ -309,11 +324,14 @@ export const putAction = action({
             if (row === null) continue;
           }
           if (a.keyring !== undefined) assertSameKeyring(row, a.keyring);
-          const dek =
+          const seal = (dek: Uint8Array) =>
+            sealValue(dek, refOf(row, a.name), a.value);
+          // The fresh DEK is kept for a retry and zeroed in `finally`; one
+          // unwrapped here is zeroed as soon as the value is sealed.
+          const ciphertext =
             fresh !== undefined && fresh.wrappedDek === row.wrappedDek
-              ? fresh.dek
-              : await dekInAction(ctx, a.config, row);
-          const ciphertext = await sealValue(dek, refOf(row, a.name), a.value);
+              ? await seal(fresh.dek)
+              : await withDek(await dekInAction(ctx, a.config, row), seal);
           const written = await ctx.runMutation(internal.secrets.write, {
             groupId: row._id,
             dekVersion: row.dekVersion,
@@ -412,12 +430,10 @@ export const get = query({
       transactionProvider(row);
       const secret = await findSecret(ctx, row._id, a.name);
       if (secret === null) return NOT_FOUND;
-      const dek = await dekInTransaction(row);
-      return {
-        ok: true,
-        value: await openSecret(dek, row, secret),
-        updatedAt: secret.updatedAt,
-      };
+      const value = await withDek(await dekInTransaction(row), (dek) =>
+        openSecret(dek, row, secret),
+      );
+      return { ok: true, value, updatedAt: secret.updatedAt };
     }),
 });
 
@@ -434,12 +450,11 @@ export const getAction = action({
         name: a.name,
       });
       if (found === null) return NOT_FOUND;
-      const dek = await dekInAction(ctx, a.config, found.group);
-      return {
-        ok: true,
-        value: await openSecret(dek, found.group, found.secret),
-        updatedAt: found.secret.updatedAt,
-      };
+      const value = await withDek(
+        await dekInAction(ctx, a.config, found.group),
+        (dek) => openSecret(dek, found.group, found.secret),
+      );
+      return { ok: true, value, updatedAt: found.secret.updatedAt };
     }),
 });
 

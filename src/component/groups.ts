@@ -16,7 +16,7 @@ import {
   type KekBinding,
   type KeyringConfig,
   type KeyringKind,
-  MAX_SECRETS_PER_GROUP,
+  MAX_BATCH,
   type SecretsConfig,
 } from "../shared/types.js";
 import { vKekRef, vSecretsConfig } from "../shared/validators.js";
@@ -169,8 +169,41 @@ function transactionContext(row: GroupRow): ProviderContext {
 }
 
 /**
- * An action's context for `keyring`'s provider of kind `kind`: the keyring
- * as the app declared it (when it is still of that kind), the credentials
+ * The keyring as the app declares it, for an action on the group `where`
+ * whose key is of kind `kind`. Refused with `invalid_argument` when the
+ * config doesn't declare it, or declares it with another kind than the one
+ * that wrapped the group's DEK (reading it needs that kind's provider and
+ * that kind's declaration; moving it is `moveGroup`'s).
+ */
+function declaredFor(
+  config: Pick<SecretsConfig, "keyrings">,
+  keyring: string,
+  kind: KeyringKind,
+  where: { tenant?: string; group: string },
+): KeyringConfig {
+  const fields = groupFields({ ...where, keyring });
+  const declared = declOf(config, keyring);
+  if (declared === undefined) {
+    throw new SecretsError(
+      "invalid_argument",
+      `keyring "${keyring}" is not declared`,
+      fields,
+    );
+  }
+  if (declared.kek !== kind) {
+    throw new SecretsError(
+      "invalid_argument",
+      `keyring "${keyring}" is declared with kek "${declared.kek}", but ${describeGroup(where)} is wrapped by kek "${kind}"`,
+      fields,
+    );
+  }
+  return declared;
+}
+
+/**
+ * An action's context for `keyring`'s provider of kind `kind`, acting on
+ * the group `where`: the keyring as the app declared it (`declaredFor`
+ * refuses an undeclared keyring or one of another kind), the credentials
  * closure and test endpoint from the config, and the runtime seams.
  */
 export function actionContext(
@@ -178,12 +211,9 @@ export function actionContext(
   config: SecretsConfig,
   keyring: string,
   kind: KeyringKind,
+  where: { tenant?: string; group: string },
 ): ProviderContext {
-  const declared = declOf(config, keyring);
-  const decl =
-    declared !== undefined && declared.kek === kind
-      ? declared
-      : ({ kek: kind } as KeyringConfig);
+  const decl = declaredFor(config, keyring, kind, where);
   return {
     keyring,
     decl,
@@ -210,7 +240,10 @@ export function transactionProvider(row: GroupRow): KekProvider {
   return provider;
 }
 
-/** The group's DEK in a query or mutation (`transactionProvider` checked first). */
+/**
+ * The group's DEK in a query or mutation (`transactionProvider` checked
+ * first). A fresh buffer: the caller zeroes it when done.
+ */
 export async function dekInTransaction(row: GroupRow): Promise<Uint8Array> {
   const provider = transactionProvider(row);
   return await provider.unwrap(
@@ -220,14 +253,18 @@ export async function dekInTransaction(row: GroupRow): Promise<Uint8Array> {
   );
 }
 
-/** The group's DEK in an action, under the key recorded with it. */
+/**
+ * The group's DEK in an action, under the key recorded with it; the group's
+ * keyring must be declared, with that kind. A fresh buffer: the caller
+ * zeroes it when done.
+ */
 export async function dekInAction(
   ctx: Pick<ActionCtx, "runQuery" | "runAction">,
   config: SecretsConfig,
   row: GroupRow,
 ): Promise<Uint8Array> {
   return await providerFor(row.kek.kind).unwrap(
-    actionContext(ctx, config, row.keyring, row.kek.kind),
+    actionContext(ctx, config, row.keyring, row.kek.kind, row),
     bindingOf(row),
     wrappedOf(row),
   );
@@ -280,7 +317,7 @@ export async function createIn(
   }
   const binding: KekBinding = { ...where, group: a.group, keyring: a.keyring };
   const made = await providerFor(decl.kek).generate(
-    actionContext(ctx, a.config, a.keyring, decl.kek),
+    actionContext(ctx, a.config, a.keyring, decl.kek, a),
     binding,
   );
   const result = await ctx.runMutation(internal.groups.insert, {
@@ -385,9 +422,19 @@ export function groupFieldsOf(a: {
 }
 
 /**
- * Deletes a group's secrets (at most `MAX_SECRETS_PER_GROUP`, the cap) and
- * its wrapped DEK, so nothing sealed under that DEK opens through the
- * component again. False when there was no such group.
+ * The most secrets one group delete removes: with the group row and its
+ * event, the mutation writes at most `MAX_BATCH` rows.
+ */
+const MAX_GROUP_DELETE = MAX_BATCH - 2;
+
+/**
+ * Deletes a group's secrets and its wrapped DEK, so nothing sealed under
+ * that DEK opens through the component again. False when there was no such
+ * group. The cap keeps a group at `MAX_SECRETS_PER_GROUP` secrets, but the
+ * secrets are read by the group's id, not counted from `secretCount`, so a
+ * drifted count never leaves a secret pointing at a deleted group; a group
+ * with more than `MAX_GROUP_DELETE` (which the cap should make impossible)
+ * is refused whole, with nothing deleted.
  */
 async function deleteGroupIn(
   ctx: MutationCtx,
@@ -399,7 +446,14 @@ async function deleteGroupIn(
   const secrets = await ctx.db
     .query("secrets")
     .withIndex("by_group_name", (q) => q.eq("groupId", row._id))
-    .take(MAX_SECRETS_PER_GROUP);
+    .take(MAX_GROUP_DELETE + 1);
+  if (secrets.length > MAX_GROUP_DELETE) {
+    throw new SecretsError(
+      "invalid_argument",
+      `${describeGroup(row)} holds more than ${MAX_GROUP_DELETE} secrets, more than one mutation can delete: delete some of its secrets first`,
+      groupFields(row),
+    );
+  }
   for (const secret of secrets) await ctx.db.delete(secret._id);
   await ctx.db.delete(row._id);
   await recordEvent(ctx, { kind: "group_deleted", ...groupFieldsOf(row) });
