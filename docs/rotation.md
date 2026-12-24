@@ -122,6 +122,6 @@ This is how to:
 - move between KMS keys in different AWS accounts: each keyring keeps its own credentials callback, so the move needs no cross-account key policy;
 - rename a keyring, since a name is permanent: declare the new one, move every group, then drop the old declaration.
 
-The 0.1.0 live test will cover a move between two keys in one account and a move from an env keyring to KMS; a move across accounts runs the same code with a second callback, and has not been tested across accounts ([Verified live](verified-live.md)).
+The 0.1.0 live test moved a group between two keys in one account and a group from an env keyring to KMS; a move across accounts runs the same code with a second callback, and has not been tested across accounts ([Verified live](verified-live.md#step-4-kek-rotation-and-moves)).
 
 Moving many groups is one call per group. A failed move changed nothing; call it again. That includes a move refused with `invalid_argument` because it overlapped a KEK rotation of `to`, or ran under a config naming a KMS key `to`'s latest job replaced: called again, it wraps under the current key.

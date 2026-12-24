@@ -123,6 +123,7 @@ Every call for a group carries this encryption context, and the same context wra
 | your keys    | the keyring's fixed `context` entries    |
 
 - **Identifiers only.** KMS writes the context in plain text to CloudTrail, so it holds names your app chose, never a value. Choose group names and tenants that are ids, not personal data.
+- **A refused call is logged without its context.** CloudTrail records a call KMS refused (`AccessDenied`) with no request parameters, so it doesn't show which group or tenant the refusal was for; the `access_denied` error your app gets names the keyring ([Verified live](verified-live.md#step-6-cloudtrail)).
 - **The `cs:` keys are the component's own**: a fixed `context` key may not start with `cs:` in any letter case, `$` or `_`, and no two may differ only by case, since IAM matches context key names case-insensitively. At most 8 fixed entries, each key and value at most 128 characters.
 - **Fixed values must stay the same for the life of the data.** A DEK wrapped under one context can't be unwrapped under another, so changing a fixed value makes every group under the keyring unreadable, with `integrity`, until it is changed back. To change one, declare a new keyring with the new context and move the groups ([Rotation](rotation.md#moving-a-group-to-another-keyring)).
 

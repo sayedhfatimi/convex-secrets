@@ -147,7 +147,7 @@ aws cloudtrail lookup-events --region us-east-1 \
     | @tsv' | sort | uniq -c
 ```
 
-Expect, for `GenerateDataKey`, `Decrypt`, `Encrypt` and `ReEncrypt` (both contexts): context keys `cs:keyring`, `cs:group`, `instance`, plus `cs:tenant` for tenants' groups (the `check()` probe group `cs:check` has none), and **nothing else**: no values, no names of secrets. To see the values themselves (identifiers: keyring, group, tenant, `lt-1`/`lt-2`), drop `| keys` for a sample. Step 2's calls appear with `errorCode` `AccessDenied` and `instance` `lt-2`; step 3's as `AccessDenied` too. `DescribeKey` carries no context.
+Expect, for `GenerateDataKey`, `Decrypt`, `Encrypt` and `ReEncrypt` (both contexts): context keys `cs:keyring`, `cs:group`, `instance`, plus `cs:tenant` for tenants' groups (the `check()` probe group `cs:check` has none), and **nothing else**: no values, no names of secrets. To see the values themselves (identifiers: keyring, group, tenant, `lt-1`/`lt-2`), drop `| keys` for a sample. Step 2's and step 3's refused calls appear as `GenerateDataKey` with `errorCode` `AccessDenied` and **no context at all**: CloudTrail logs a refused call with no request parameters, so step 2's `instance` `lt-2` never appears (the live run of 2026-12-24 showed four, none with a context). The control is the step's own result, not CloudTrail. `DescribeKey` carries no context.
 
 ## 7. Notes for docs/verified-live.md
 
