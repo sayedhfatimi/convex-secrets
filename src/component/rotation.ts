@@ -476,8 +476,9 @@ const configTime = (job: Doc<"jobs">) => job.configAt ?? job.startedAt;
  *   is a stale deploy, whatever else its config says, wrapping under a key
  *   the job moved groups off. A key never seen before goes ahead.
  *
- * Only a write that goes ahead records the call's key as seen (a refused
- * one writes nothing). `rotateGroup` and `moveGroup` don't retry the
+ * A call that passes both checks records its key as seen, before its
+ * write compares the group's revision and wrapped DEK (so also when that
+ * compare then finds the group changed); a refused one writes nothing. `rotateGroup` and `moveGroup` don't retry the
  * refusal (reading the group again can't help): their caller calls again.
  */
 async function assertKeyCurrent(
