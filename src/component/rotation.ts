@@ -245,9 +245,11 @@ function current(
  * no key.
  */
 export const page = internalAction({
-  args: { jobId: v.id("jobs"), run: v.number() },
+  // `run` absent (a page scheduled before it was kept) is run 0, as on the
+  // job's row.
+  args: { jobId: v.id("jobs"), run: v.optional(v.number()) },
   returns: v.null(),
-  handler: async (ctx, { jobId, run }) => {
+  handler: async (ctx, { jobId, run = 0 }) => {
     let at: PageAt | undefined;
     let processing: GroupRow | undefined;
     try {

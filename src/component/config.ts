@@ -141,9 +141,9 @@ export async function keyReplaced(
  *
  * A call that passes both checks records its key as seen, before the write
  * compares the group (so also when that compare then finds the group
- * changed); a refused one writes nothing. `refused` words the refusal: what was not done, and the
- * error's fields. Not retried by the caller's action (reading the group
- * again can't help): its caller calls again.
+ * changed); a refused one writes nothing. `refused` words the refusal:
+ * what was not done, and the error's fields. Not retried by the caller's
+ * action (reading the group again can't help): its caller calls again.
  */
 export async function assertKeyCurrent(
   ctx: MutationCtx,
