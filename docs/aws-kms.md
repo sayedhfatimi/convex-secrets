@@ -108,6 +108,7 @@ Give the component its own IAM user or role, and a policy naming the key ARN, ne
 - `StringEquals` on `kms:EncryptionContext:<key>` compares the value case-sensitively; the entry's name matches case-insensitively. Pair it with `ForAllValues:StringEquals` on `kms:EncryptionContextKeys`, so a request carrying any other context key is refused too.
 - For a rotation to a second key, list both ARNs in `SecretsRotateAndMove`'s `Resource` (or give each its statement): `ReEncryptFrom` is checked on the old one, `ReEncryptTo` on the new.
 - Condition on `kms:EncryptionContext:cs:tenant` or a fixed entry (an instance id) to give each tenant's or instance's credentials only its own groups ([Tenants](tenants.md)).
+- **`check()` probes as the group `cs:check`**, with no tenant; nothing is stored under it. A policy that conditions `kms:EncryptionContext:cs:group` on your app's group names (a `StringLike` on `user:*`, say) must also allow `cs:check`, or `check()` is denied at its round trip while every real group works.
 
 ## The encryption context
 

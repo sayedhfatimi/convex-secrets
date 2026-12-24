@@ -37,6 +37,7 @@ export const rotateAppKek = internalMutation({
 - **KMS across regions or accounts, and env keyrings:** unwrapped under the old key, wrapped under the new.
 - **A group it can't reach** (its env version missing, its KMS key disabled or gone, access refused) is listed in the job's `unavailable` with the reason, counted in `unavailableCount`, and the job goes on: never skipped silently. The first 50 are listed.
 - **A page that fails as a whole** (KMS unavailable, a config error) writes the job's `error` and stops, unfinished. Call `rotateKek` again: a keyring has at most one unfinished job, and the call resumes it where it stopped.
+- **A job that shows no progress**, unfinished with no `error` and `done` not moving, had a page die without writing one (an action that timed out, say). It is resumed the same way: call `rotateKek` again.
 
 Watch it with `job`, reactively from a query:
 
@@ -52,7 +53,9 @@ export const rotation = internalQuery({
 
 A job doesn't revisit the groups it listed as unavailable. Fix what made them unavailable (restore the version, re-enable the key, fix the policy), then, once the job is `finished`, call `rotateKek` again: the new job skips every group already on the target and retries the rest.
 
-When a job is `finished` with `unavailableCount: 0`, every group is under the new key: an old env version can be removed from `SECRETS_KEKS`, and an old KMS key disabled, then (after a wait you choose) scheduled for deletion. A group still under a deleted key is lost.
+When a job is `finished` with `unavailableCount: 0`, run `rotateKek` once more before retiring the old key, and confirm that job, once finished, recorded no `kek_rotated` events ([Events](events.md)). A call that made a data key under the old key before the change (a new group, a `rotateGroup` or a `moveGroup` already running) can land after the first job passed its group, leaving that group under the old key; the second job moves it. When a job re-wraps nothing, every group is under the new key: an old env version can be removed from `SECRETS_KEKS`, and an old KMS key disabled, then (after a wait you choose) scheduled for deletion. A group still under a deleted key is lost.
+
+For a KMS keyring, `check()` can't confirm this: it probes only the keyring's declared `keyId`, never the older ARNs groups may still be stored under, so it reports nothing missing while an old key is still enabled ([Check](check.md#reading-a-report)). The second job is what confirms it.
 
 **A KEK rotation keeps each data key**, so a backup taken before it holds the data keys wrapped under the old key, and with the old key kept, that backup opens the current ciphertexts. To cut the old key off as well, run `rotateGroup` for each group after the job (new data keys, values re-encrypted; it invalidates released keys), then retire the old key ([Security](security.md#old-keys-and-backups)).
 
