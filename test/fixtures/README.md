@@ -11,8 +11,10 @@ from a fixture carries only `status` and `body`. Every fixture is one of two
 kinds:
 
 - **Live**: captured from real AWS KMS on 2026-12-24 in `us-east-1` (Task 5a),
-  by an app action on a Convex cloud dev deployment calling this package's
-  `kmsCall` at `f1fad9d`, then redacted. Its `_source` starts `live`.
+  then redacted. Its `_source` starts `live`. Every live reply came through
+  this package's `kmsCall` at `f1fad9d`, called from an app action on a
+  Convex cloud dev deployment, except `unsigned.json`: `kmsCall` always
+  signs, so that one came from a raw unsigned request in the same spike.
 - **Assumed**: a reply KMS was not provoked into sending, shaped from KMS's
   API reference and the audit's KMS section. Its `_source` is
   `assumed (not provoked live)`. A live capture replaces it when one exists.
