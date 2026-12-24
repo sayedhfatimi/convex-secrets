@@ -89,7 +89,7 @@ const FINAL: Record<string, ErrorCode> = {
 /**
  * A KMS error reply classified by its `__type` code (`ThrottlingException`
  * is an HTTP 400, so the status alone never decides). A code with no entry
- * is retried on a 5xx and otherwise final, as `kms_unavailable`.
+ * is final, as `kms_unavailable`; only a bare 5xx (no AWS code) is retried.
  */
 export function classifyKms(
   status: number,
@@ -112,7 +112,7 @@ export function classifyKms(
   return {
     ...base,
     code: "kms_unavailable",
-    retry: status >= 500,
+    retry: status >= 500 && awsCode === "",
     throttled: false,
   };
 }

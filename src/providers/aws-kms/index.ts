@@ -156,10 +156,19 @@ function malformed(op: KmsOp, field: string, b: KekBinding): SecretsError {
   );
 }
 
-/** A reply's `Plaintext`: the DEK, which must be 32 bytes. */
+/**
+ * A reply's `Plaintext`: the DEK, which must be 32 bytes. Anything else is a
+ * malformed reply from GenerateDataKey (KMS asked for AES_256 answered with
+ * something else), and an integrity failure from Decrypt (the blob wrapped
+ * something that isn't our DEK).
+ */
 function dekOf(reply: unknown, op: KmsOp, b: KekBinding): Uint8Array {
   const dek = fromBase64(blobOf(reply, "Plaintext", op, b));
-  if (dek.length !== DEK_BYTES) throw wrappedDekIntegrityFailed(b);
+  if (dek.length !== DEK_BYTES) {
+    throw op === "GenerateDataKey"
+      ? malformed(op, "Plaintext", b)
+      : wrappedDekIntegrityFailed(b);
+  }
   return dek;
 }
 
@@ -281,7 +290,8 @@ export function createKmsProvider(opts: KmsProviderOptions = {}): KekProvider {
           );
         }
       };
-      sameHome(targetKeyArn);
+      // The destination is decided by the credentials (a tenant's own key)
+      // before the region and account are compared; still before any KMS call.
       const creds = await askCredentials(pc, b, "rewrap", targetKeyArn);
       const dest = creds.keyArn ?? targetKeyArn;
       sameHome(dest);
