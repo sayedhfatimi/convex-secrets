@@ -44,9 +44,11 @@ export type KeyringDecl =
       credentials: CredentialsHandle;
       /**
        * Fixed entries added to every encryption context. Keys are printable
-       * ASCII not starting with `$`, `_` or `cs:` (they are stored as Convex
-       * field names, and `cs:` is the component's own); at most 8 entries,
-       * each key and value at most 128 characters.
+       * ASCII not starting with `$`, `_` or `cs:` in any letter case (they are
+       * stored as Convex field names, and `cs:` is the component's own), and no
+       * two may differ only by case (IAM matches context key names
+       * case-insensitively); at most 8 entries, each key and value at most 128
+       * characters.
        */
       context?: Record<string, string>;
       releasable?: boolean;
