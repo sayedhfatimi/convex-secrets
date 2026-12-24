@@ -3,7 +3,6 @@ import { sealValue } from "../crypto/envelope.js";
 import { providerFor } from "../providers/registry.js";
 import { fromConvexError } from "../shared/convexErrors.js";
 import { SecretsError } from "../shared/errors.js";
-import { keyringTarget } from "../shared/names.js";
 import {
   type JobStatus,
   MAX_SECRETS_PER_GROUP,
@@ -25,13 +24,14 @@ import {
   internalAction,
   internalMutation,
   internalQuery,
-  type MutationCtx,
   mutation,
   query,
 } from "./_generated/server.js";
 import {
+  assertKeyCurrent,
   configForRow,
-  keyFirstSeen,
+  keyReplaced,
+  latestJob,
   recordConfig,
   recordKeySeen,
 } from "./config.js";
@@ -60,8 +60,10 @@ import { openSecret, refOf, withDek } from "./secrets.js";
  * unchanged, one page at a time, resumable. DEK rotation (`rotateGroup`)
  * and moves (`moveGroup`) change one group in one action, and a failed one
  * is simply called again. Every write checks the group is as it was read,
- * and theirs that no KEK rotation started during the call or replaced the
- * key its config names (`assertKeyCurrent`).
+ * and theirs (as a group's creation does) that no KEK rotation started
+ * during the call or replaced the key its config names
+ * (`assertKeyCurrent`); a `rotateKek` under a config naming a replaced key
+ * is refused too (`keyReplaced`).
  */
 
 /** How many times a step re-reads a group that changed under it. */
@@ -87,9 +89,12 @@ function reasonOf(e: unknown, at?: { tenant?: string; group: string }): string {
 /**
  * Starts re-wrapping every group of `keyring` under the key new wraps use
  * now, as a job: the keyring's unfinished job if it has one (its error
- * cleared, under this call's config), else a new one. Schedules a page
- * either way; a page that finds another already advanced the job stops, so
- * a job never runs twice over.
+ * cleared, under this call's config), else a new one. Refused
+ * (`invalid_argument`, nothing written) when the call's config declares
+ * the keyring with a key the latest job replaced (`keyReplaced`): a stale
+ * deploy would move every group back. Schedules a page either way; a page
+ * that finds another already advanced the job stops, so a job never runs
+ * twice over.
  */
 export const rotateKek = mutation({
   args: { ...configArgs, keyring: v.string() },
@@ -97,24 +102,28 @@ export const rotateKek = mutation({
   handler: (ctx, a) =>
     boundary(async () => {
       declaredKeyring(a.config, a.keyring);
+      const latest = await latestJob(ctx, a.keyring);
+      if (latest !== null && (await keyReplaced(ctx, a, a.keyring, latest))) {
+        throw new SecretsError(
+          "invalid_argument",
+          `rotateKek of keyring "${a.keyring}" was refused: this call's config is older than the keyring's last rotation (it declares the keyring with a key that rotation replaced); call again with the current config`,
+          { keyring: a.keyring },
+        );
+      }
       await recordConfig(ctx, a.config, a.hash);
       await recordKeySeen(ctx, a.config, a.keyring);
-      const open = await ctx.db
-        .query("jobs")
-        .withIndex("by_keyring_finished", (q) =>
-          q.eq("keyring", a.keyring).eq("finished", false),
-        )
-        .first();
+      // An unfinished job is the latest: it started after every finished one.
+      const open = latest?.finished === false ? latest : null;
+      const now = Date.now();
       let jobId: Id<"jobs">;
       if (open !== null) {
         jobId = open._id;
         await ctx.db.patch(jobId, {
           configHash: a.hash,
-          configAt: Date.now(),
+          configAt: now,
           error: undefined,
         });
       } else {
-        const now = Date.now();
         jobId = await ctx.db.insert("jobs", {
           kind: "rotateKek",
           keyring: a.keyring,
@@ -455,81 +464,14 @@ export const job = query({
 /** What a `rotateGroup` or `moveGroup` write gets of its call: its config and when it began. */
 const vCallAt = { ...configArgs, calledAt: v.number() };
 
-/** When a job took its current config: its start, or its last resume. */
-const configTime = (job: Doc<"jobs">) => job.configAt ?? job.startedAt;
-
-/**
- * `invalid_argument` (nothing written) when the call writing `where`'s DEK
- * under `keyring` may undo a KEK rotation. Read against the keyring's
- * latest job (its unfinished one or its newest finished one, whichever
- * took its config later), it refuses when either holds:
- *
- * - **The job started, or resumed, once the call had begun**, under any
- *   config, of any kind: it may have re-wrapped the group, or passed it,
- *   while the call held a DEK wrapped under the key it was replacing (a
- *   running action isn't sure to see a changed `SECRETS_KEKS`, and a
- *   tenant's own KMS key isn't in the config to compare).
- * - **The call's key is one the job replaced**: the call's config declares
- *   the keyring with another key than the job's (`keyringTarget`: kind and
- *   KMS `keyId`; env declarations never differ), and the deployment had
- *   seen the call's key before the job took its config (`keySeen`). That
- *   is a stale deploy, whatever else its config says, wrapping under a key
- *   the job moved groups off. A key never seen before goes ahead.
- *
- * A call that passes both checks records its key as seen, before its
- * write compares the group's revision and wrapped DEK (so also when that
- * compare then finds the group changed); a refused one writes nothing. `rotateGroup` and `moveGroup` don't retry the
- * refusal (reading the group again can't help): their caller calls again.
- */
-async function assertKeyCurrent(
-  ctx: MutationCtx,
-  call: { config: SecretsConfig; hash: string; calledAt: number },
-  keyring: string,
+/** How a write to `where` under `keyring` refused by `assertKeyCurrent` is worded. */
+const notWritten = (
   where: { tenant?: string; group: string },
-): Promise<void> {
-  const open = await ctx.db
-    .query("jobs")
-    .withIndex("by_keyring_finished", (q) =>
-      q.eq("keyring", keyring).eq("finished", false),
-    )
-    .first();
-  const done = await ctx.db
-    .query("jobs")
-    .withIndex("by_keyring_finished", (q) =>
-      q.eq("keyring", keyring).eq("finished", true),
-    )
-    .order("desc")
-    .first();
-  const latest =
-    open === null || (done !== null && configTime(done) > configTime(open))
-      ? done
-      : open;
-  if (latest !== null) {
-    const fields = groupFields({ ...where, keyring });
-    if (configTime(latest) >= call.calledAt) {
-      throw new SecretsError(
-        "invalid_argument",
-        `${describeGroup(where)} was not written: the key of keyring "${keyring}" was rotated during this call; call again`,
-        fields,
-      );
-    }
-    const seen = await keyFirstSeen(ctx, call.config, keyring);
-    if (
-      latest.configHash !== call.hash &&
-      seen !== null &&
-      seen < configTime(latest) &&
-      keyringTarget(await configForRow(ctx, latest), keyring) !==
-        keyringTarget(call.config, keyring)
-    ) {
-      throw new SecretsError(
-        "invalid_argument",
-        `${describeGroup(where)} was not written: this call's config declares keyring "${keyring}" with a key a later rotation replaced; call again with the current config`,
-        fields,
-      );
-    }
-  }
-  await recordKeySeen(ctx, call.config, keyring);
-}
+  keyring: string,
+) => ({
+  subject: `${describeGroup(where)} was not written`,
+  fields: groupFields({ ...where, keyring }),
+});
 
 // ---------------------------------------------------------------------------
 // DEK rotation
@@ -676,7 +618,7 @@ export const swap = internalMutation({
     boundary(async () => {
       const row = await ctx.db.get(a.groupId);
       if (row === null) return null;
-      await assertKeyCurrent(ctx, a, row.keyring, row);
+      await assertKeyCurrent(ctx, a, row.keyring, notWritten(row, row.keyring));
       if (row.revision !== a.revision || row.wrappedDek !== a.wrappedFrom) {
         return null;
       }
@@ -802,7 +744,7 @@ export const moved = internalMutation({
     boundary(async () => {
       const row = await ctx.db.get(a.groupId);
       if (row === null) return false;
-      await assertKeyCurrent(ctx, a, a.to, row);
+      await assertKeyCurrent(ctx, a, a.to, notWritten(row, a.to));
       if (row.keyring !== a.keyring || row.wrappedDek !== a.from) {
         return false;
       }

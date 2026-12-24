@@ -1796,6 +1796,103 @@ describe("a call under a config a KEK rotation replaced", () => {
     ]);
   });
 
+  test("rotateKek under a stale config after a finished job is refused", async () => {
+    const app = setup();
+    const { t, component, secrets, inAction, inMutation } = app;
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+    );
+    later();
+    await kekRotationNow(app, options(NEXT_ARN), "vault");
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: NEXT_ARN,
+    });
+    later();
+    // A stale deploy, still on ARN (seen before the job), calls rotateKek.
+    const refused = await inMutation((ctx) =>
+      outcome(secrets.rotateKek(ctx, { keyring: "vault" })),
+    );
+    expect(refused).toMatchObject({
+      code: "invalid_argument",
+      keyring: "vault",
+    });
+    expect(refused.message).toContain("older than the keyring's last rotation");
+    await runJobs(t);
+    const { groups, jobs } = await tables(t);
+    expect(groups.map((g) => g.kek.keyArn)).toEqual([NEXT_ARN]);
+    expect(jobs).toEqual([expect.objectContaining({ finished: true })]);
+    // The current config still goes ahead.
+    later();
+    const next = client(component, NEXT_ARN);
+    expect(await inAction((ctx) => next.rotateGroup(ctx, ref))).toEqual({
+      dekVersion: 2,
+    });
+  });
+
+  test("rotateKek under a stale config doesn't take over an open job", async () => {
+    const { t, component, secrets, inAction, inMutation } = setup();
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+    );
+    later();
+    const next = client(component, NEXT_ARN);
+    const { jobId } = await inMutation((ctx) =>
+      next.rotateKek(ctx, { keyring: "vault" }),
+    );
+    const before = (await tables(t)).jobs;
+    later();
+    const refused = await inMutation((ctx) =>
+      outcome(secrets.rotateKek(ctx, { keyring: "vault" })),
+    );
+    expect(refused).toMatchObject({
+      code: "invalid_argument",
+      keyring: "vault",
+    });
+    // The open job keeps its config and when it took it.
+    expect((await tables(t)).jobs).toEqual(before);
+    await runJobs(t);
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: NEXT_ARN,
+    });
+    expect((await tables(t)).jobs).toEqual([
+      expect.objectContaining({ _id: jobId, finished: true }),
+    ]);
+  });
+
+  test("rotateKek under a config newer than the latest job goes ahead", async () => {
+    const app = setup();
+    const { t, component, secrets, inAction, inMutation, inQuery } = app;
+    await inAction((ctx) =>
+      secrets.put(ctx, { ...ref, name: "a", value: "v-a", keyring: "vault" }),
+    );
+    later();
+    await kekRotationNow(app, options(NEXT_ARN), "vault");
+    later();
+    // A key never seen before: a newer config, not a stale one.
+    const newer = client(component, TENANT_ARN);
+    const { jobId } = await inMutation((ctx) =>
+      newer.rotateKek(ctx, { keyring: "vault" }),
+    );
+    await runJobs(t);
+    expect(await inQuery((ctx) => newer.job(ctx, { jobId }))).toMatchObject({
+      done: 1,
+      finished: true,
+    });
+    expect((await groupOf(t, ref.tenant, ref.group))?.kek).toEqual({
+      kind: "aws-kms",
+      keyArn: TENANT_ARN,
+    });
+    // It is now the latest job: the previous config is the stale one.
+    later();
+    const previous = await inMutation((ctx) =>
+      outcome(client(component, NEXT_ARN).rotateKek(ctx, { keyring: "vault" })),
+    );
+    expect(previous).toMatchObject({ code: "invalid_argument" });
+    expect((await tables(t)).jobs).toHaveLength(2);
+  });
+
   test("env keyrings: a KEK rotation during the call refuses it, whatever its config", async () => {
     // The component on its own, with env keyrings `app` and `spare`; the
     // jobs run under a config that declares one more keyring.
