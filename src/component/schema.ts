@@ -20,7 +20,7 @@ export default defineSchema({
     group: v.string(),
     keyring: v.string(),
     dekVersion: v.number(),
-    /** Increments on every put, delete and rotation. */
+    /** Increments on every put, delete, DEK rotation and move. */
     revision: v.number(),
     /** Kept with the group so the cap needs no count. */
     secretCount: v.number(),

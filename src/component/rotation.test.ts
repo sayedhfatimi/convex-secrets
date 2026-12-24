@@ -1011,6 +1011,41 @@ describe("DEK rotation", () => {
     expect(await read("c")).toMatchObject({ ok: true, value: "n-3" });
   });
 
+  test("an action put of an existing name during rotateGroup is never lost", async () => {
+    const t = convexTest(schema, componentModules);
+    const { config, hash } = await buildConfig({
+      keyrings: { app: { kek: "env" } },
+    });
+    const putAction = (value: string) =>
+      t.action(api.secrets.putAction, {
+        config,
+        hash,
+        ...ref,
+        name: "a",
+        value,
+        keyring: "app",
+      });
+    await putAction("v-1");
+    // The put replaces `a` between the rotation's read and its swap.
+    let generated = 0;
+    registerProvider("env", {
+      ...envProvider,
+      async generate(pc, b) {
+        generated++;
+        if (generated === 1) await putAction("v-2");
+        return await envProvider.generate(pc, b);
+      },
+    });
+    expect(
+      await t.action(api.rotation.rotateGroup, { config, hash, ...ref }),
+    ).toEqual({ dekVersion: 2 });
+    // The swap saw the put's revision, and the rotation read the group again.
+    expect(generated).toBe(2);
+    expect(await t.query(api.secrets.get, { ...ref, name: "a" })).toMatchObject(
+      { ok: true, value: "v-2" },
+    );
+  });
+
   test("rotateGroup is refused by a KEK rotation run during it", async () => {
     // The component on its own, so a provider hook can run a whole KEK
     // rotation while the DEK rotation is between its generate and swap.
