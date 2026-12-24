@@ -50,8 +50,9 @@ export async function keyFirstSeen(
 /**
  * Records that `keyring`'s key, as `config` declares it, is seen now,
  * unless it was seen before: at most one row a keyring and key, written
- * only the first time. Run where a key is used: a
- * group's creation, a `rotateKek`, a rotation's or a move's write.
+ * only the first time. Run where a key is used: a group's creation, a
+ * `rotateKek`, and a rotation's or move's write once it passes the
+ * staleness check (`assertKeyCurrent`), before it compares the group.
  */
 export async function recordKeySeen(
   ctx: MutationCtx,
