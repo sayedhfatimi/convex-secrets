@@ -1,0 +1,126 @@
+{
+  "get-started/README.md": {
+    "title": "Get started",
+    "weight": 10
+  },
+  "keyrings.md": {
+    "title": "Keyrings",
+    "weight": 20
+  },
+  "env-keys.md": {
+    "title": "Env keys",
+    "weight": 30
+  },
+  "aws-kms.md": {
+    "title": "AWS KMS",
+    "weight": 40
+  },
+  "groups-and-secrets.md": {
+    "title": "Groups and secrets",
+    "weight": 50
+  },
+  "reads-and-writes.md": {
+    "title": "Reads and writes",
+    "weight": 60
+  },
+  "releasing-keys.md": {
+    "title": "Releasing keys",
+    "weight": 70
+  },
+  "envelope.md": {
+    "title": "Envelope",
+    "weight": 80
+  },
+  "format.md": {
+    "title": "Stored format",
+    "weight": 90
+  },
+  "rotation.md": {
+    "title": "Rotation",
+    "weight": 100
+  },
+  "check.md": {
+    "title": "Check",
+    "weight": 110
+  },
+  "errors.md": {
+    "title": "Errors",
+    "weight": 120
+  },
+  "events.md": {
+    "title": "Events",
+    "weight": 130
+  },
+  "tenants.md": {
+    "title": "Tenants",
+    "weight": 140
+  },
+  "with-sibling-components.md": {
+    "title": "With the sibling components",
+    "weight": 150
+  },
+  "security.md": {
+    "title": "Security",
+    "weight": 160
+  },
+  "verified-live.md": {
+    "title": "Verified live",
+    "weight": 170
+  },
+  "guides/README.md": {
+    "title": "Guides",
+    "weight": 180
+  },
+  "guides/users-api-keys.md": {
+    "title": "Users' API keys",
+    "weight": 190
+  },
+  "guides/env-to-kms.md": {
+    "title": "From env keys to AWS KMS",
+    "weight": 200
+  },
+  "reference/README.md": {
+    "title": "API reference",
+    "weight": 300
+  },
+  "reference/secrets-client.md": {
+    "title": "Secrets client",
+    "weight": 310
+  },
+  "reference/mounting.md": {
+    "title": "Mounting",
+    "weight": 320
+  },
+  "reference/secrets.md": {
+    "title": "Groups and secrets",
+    "weight": 330
+  },
+  "reference/release.md": {
+    "title": "Releasing keys",
+    "weight": 340
+  },
+  "reference/rotation.md": {
+    "title": "Rotation",
+    "weight": 350
+  },
+  "reference/check-and-events.md": {
+    "title": "Check and events",
+    "weight": 360
+  },
+  "reference/hooks.md": {
+    "title": "The credentials callback",
+    "weight": 370
+  },
+  "reference/envelope.md": {
+    "title": "Envelope",
+    "weight": 380
+  },
+  "reference/types.md": {
+    "title": "Types",
+    "weight": 390
+  },
+  "reference/testing.md": {
+    "title": "Testing",
+    "weight": 400
+  }
+}
